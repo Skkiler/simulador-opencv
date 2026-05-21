@@ -156,7 +156,6 @@ python main.py game --dificuldade medio --competencia elite --limite 40
 ```
 
 A dificuldade altera a severidade do cenário, afetando a margem de tolerância visual, a probabilidade de massa fora da faixa e a pressão sobre o modelo humano. A competência humana ajusta habilidade visual, habilidade metrológica, resistência ao cansaço e probabilidade de distração dos operadores modelados.
-<<<<<<< HEAD
 
 ## Simulação pixel-art com OpenCV real e bancada humana configurável
 
@@ -188,5 +187,3 @@ A interface Pygame foi reorganizada para apresentação em seminário. O fluxo a
 A tela de simulação mantém o OpenCV real no estágio de câmera da esteira automatizada. A chamada ao pipeline ocorre durante o ciclo da peça, e não como valor previamente inventado. A revisão visual removeu o painel de log da apresentação; logs continuam podendo ser acompanhados pelo console/arquivos quando a execução por CLI for usada.
 
 A paleta foi reduzida para cores sólidas de alto contraste: azul para automação, roxo para bancada humana, verde para sucesso/baixa fadiga, amarelo para atenção/fadiga intermediária e vermelho para erro ou fadiga alta. Essa decisão busca leitura rápida em projeção e evita sobreposição de informações.
-=======
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212

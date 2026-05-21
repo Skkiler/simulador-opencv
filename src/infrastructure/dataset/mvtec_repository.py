@@ -30,7 +30,6 @@ class MVTecRepository(RepositorioAmostras):
         amostras = sorted(amostras, key=lambda a:(a.origem,a.id_peca))
         return amostras[:limite] if limite else amostras
 
-<<<<<<< HEAD
     def _listar_manifest(self, manifest: Path, limite: int | None) -> list[AmostraPeca]:
         out=[]
         with manifest.open(newline='', encoding='utf-8') as f:
@@ -45,36 +44,6 @@ class MVTecRepository(RepositorioAmostras):
                     float(row.get('dificuldade_visual',0) or 0), row.get('status_catalogo','catalogo')
                 ))
         return out[:limite] if limite else out
-=======
-        amostras: List[AmostraPeca] = []
-        for subconjunto in ("train", "test"):
-            raiz_sub = self.raiz_categoria / subconjunto
-            if not raiz_sub.exists():
-                continue
-            for pasta_classe in sorted(p for p in raiz_sub.iterdir() if p.is_dir()):
-                nome_classe = pasta_classe.name.lower()
-                nome_base = nome_classe[:-4] if nome_classe.endswith("_aug") else nome_classe
-                classe = ClasseReal.CONFORME if nome_base == "good" else ClasseReal.NAO_CONFORME
-                tipo = self._mapear_tipo_defeito(nome_base)
-                for img in sorted(pasta_classe.iterdir()):
-                    if img.suffix.lower() not in self.extensoes:
-                        continue
-                    amostras.append(
-                        AmostraPeca(
-                            id_peca=f"{subconjunto}_{nome_classe}_{img.stem}",
-                            caminho_imagem=img,
-                            classe_esperada=classe,
-                            tipo_defeito=tipo,
-                            origem=f"{subconjunto}/{nome_classe}",
-                        )
-                    )
-
-        # Ordenação estável: primeiro bons de treino, depois teste. Isso ajuda na calibração.
-        amostras = sorted(amostras, key=lambda a: (a.origem, a.id_peca))
-        if limite is not None:
-            return amostras[:limite]
-        return amostras
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212
 
     @staticmethod
     def _mapear_tipo_defeito(nome: str) -> TipoDefeito:

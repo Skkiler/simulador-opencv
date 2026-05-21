@@ -1,55 +1,22 @@
-<<<<<<< HEAD
 """Preparação de imagens reais, catálogo e aumento realista."""
 from __future__ import annotations
 import csv, shutil, tarfile, zipfile
 from dataclasses import dataclass
 from pathlib import Path
 import numpy as np
-=======
-"""Preparação, extração e aumento de imagens no padrão MVTec AD.
-
-Este módulo centraliza tarefas de alimentação do dataset. Ele não faz inspeção;
-sua responsabilidade é preparar imagens para que o pipeline OpenCV receba dados
-mais variados, organizados e robustos.
-"""
-from __future__ import annotations
-
-import csv
-import shutil
-import tarfile
-import zipfile
-from dataclasses import dataclass
-from pathlib import Path
-
-import numpy as np
-
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212
 try:
     import cv2
 except Exception:  # pragma: no cover
     cv2 = None
-<<<<<<< HEAD
 EXTENSOES_IMAGEM = {'.png','.jpg','.jpeg','.bmp','.tif','.tiff'}
 
 @dataclass(slots=True)
 class ResultadoPreparacaoDataset:
-=======
-
-
-EXTENSOES_IMAGEM = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-
-
-@dataclass(slots=True)
-class ResultadoPreparacaoDataset:
-    """Resumo da preparação de imagens."""
-
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212
     destino: Path
     arquivos_processados: int
     arquivos_gerados: int
     observacao: str
 
-<<<<<<< HEAD
 class MVTecDatasetPreprocessor:
     def __init__(self, semente:int=42):
         if cv2 is None: raise RuntimeError('OpenCV não está instalado. Instale com: pip install opencv-python')
@@ -180,192 +147,3 @@ class MVTecDatasetPreprocessor:
         if 'contamin' in nome: return 'contaminacao'
         if 'deform' in nome: return 'deformacao'
         return 'desconhecido'
-=======
-
-class MVTecDatasetPreprocessor:
-    """Extrai, reorganiza e aumenta imagens do MVTec AD.
-
-    A classe é usada pela CLI para três fluxos: preparar uma categoria compactada,
-    extrair amostras para treino/teste do OpenCV e gerar variações controladas das
-    imagens. As variações ajudam a testar a robustez contra rotação, leve
-    deformação, baixa resolução, ruído, desfoque e variação de iluminação.
-    """
-
-    def __init__(self, semente: int = 42):
-        if cv2 is None:
-            raise RuntimeError("OpenCV não está instalado. Instale com: pip install opencv-python")
-        self.rng = np.random.default_rng(semente)
-
-    def preparar_categoria(self, origem: Path, destino: Path, categoria: str = "metal_nut") -> ResultadoPreparacaoDataset:
-        origem = Path(origem)
-        destino = Path(destino)
-        destino.mkdir(parents=True, exist_ok=True)
-        pasta_trabalho = destino / "_tmp_extraido"
-        if pasta_trabalho.exists():
-            shutil.rmtree(pasta_trabalho)
-        pasta_trabalho.mkdir(parents=True, exist_ok=True)
-
-        base_busca = origem
-        if origem.is_file():
-            self._extrair_arquivo(origem, pasta_trabalho)
-            base_busca = pasta_trabalho
-
-        categoria_origem = self._encontrar_categoria(base_busca, categoria)
-        categoria_destino = destino / categoria
-        if categoria_destino.exists():
-            shutil.rmtree(categoria_destino)
-        shutil.copytree(categoria_origem, categoria_destino)
-        arquivos = list(self._iterar_imagens(categoria_destino))
-
-        if pasta_trabalho.exists():
-            shutil.rmtree(pasta_trabalho)
-        return ResultadoPreparacaoDataset(categoria_destino, len(arquivos), 0, "categoria preparada")
-
-    def extrair_para_opencv(self, raiz_categoria: Path, destino: Path) -> ResultadoPreparacaoDataset:
-        """Cria uma base processada para calibração/teste do pipeline OpenCV.
-
-        Saída:
-            destino/calibracao/good
-            destino/teste/good
-            destino/teste/<defeito>
-            destino/manifest.csv
-        """
-        raiz_categoria = Path(raiz_categoria)
-        destino = Path(destino)
-        if not raiz_categoria.exists():
-            raise FileNotFoundError(f"Categoria não encontrada: {raiz_categoria}")
-        if destino.exists():
-            shutil.rmtree(destino)
-        destino.mkdir(parents=True, exist_ok=True)
-
-        manifest = []
-        gerados = 0
-        for subconjunto, saida_base in [("train", "calibracao"), ("test", "teste")]:
-            raiz_sub = raiz_categoria / subconjunto
-            if not raiz_sub.exists():
-                continue
-            for pasta_classe in sorted(p for p in raiz_sub.iterdir() if p.is_dir() and not p.name.endswith("_aug")):
-                classe = pasta_classe.name
-                saida = destino / saida_base / classe
-                saida.mkdir(parents=True, exist_ok=True)
-                for img in self._iterar_imagens(pasta_classe):
-                    novo_nome = f"{subconjunto}_{classe}_{img.name}"
-                    dest_img = saida / novo_nome
-                    shutil.copy2(img, dest_img)
-                    manifest.append({
-                        "arquivo": str(dest_img.relative_to(destino)),
-                        "origem": str(img),
-                        "subconjunto": subconjunto,
-                        "grupo": saida_base,
-                        "classe": "conforme" if classe == "good" else "nao_conforme",
-                        "tipo_defeito": classe,
-                    })
-                    gerados += 1
-
-        with (destino / "manifest.csv").open("w", newline="", encoding="utf-8") as f:
-            campos = ["arquivo", "origem", "subconjunto", "grupo", "classe", "tipo_defeito"]
-            writer = csv.DictWriter(f, fieldnames=campos)
-            writer.writeheader()
-            writer.writerows(manifest)
-        return ResultadoPreparacaoDataset(destino, len(manifest), gerados, "extração para OpenCV concluída")
-
-    def aumentar_categoria(
-        self,
-        raiz_categoria: Path,
-        variantes_por_imagem: int = 2,
-        incluir_treino: bool = False,
-        intensidade: str = "media",
-    ) -> ResultadoPreparacaoDataset:
-        """Gera imagens aumentadas dentro de pastas *_aug.
-
-        Por padrão aumenta apenas o conjunto de teste. Use incluir_treino=True se
-        quiser ampliar também imagens boas de treino para calibrar um perfil mais
-        tolerante. O parâmetro intensidade controla a agressividade das variações.
-        """
-        raiz_categoria = Path(raiz_categoria)
-        if not raiz_categoria.exists():
-            raise FileNotFoundError(f"Categoria não encontrada: {raiz_categoria}")
-        fontes = []
-        subconjuntos = ["test"] + (["train"] if incluir_treino else [])
-        for subconjunto in subconjuntos:
-            raiz_sub = raiz_categoria / subconjunto
-            if not raiz_sub.exists():
-                continue
-            for pasta_classe in sorted(p for p in raiz_sub.iterdir() if p.is_dir() and not p.name.endswith("_aug")):
-                fontes.extend(self._iterar_imagens(pasta_classe))
-
-        geradas = 0
-        for imagem in fontes:
-            img = cv2.imread(str(imagem))
-            if img is None:
-                continue
-            destino = imagem.parent.parent / f"{imagem.parent.name}_aug"
-            destino.mkdir(parents=True, exist_ok=True)
-            for i in range(max(1, variantes_por_imagem)):
-                aug = self._variar_imagem(img, intensidade=intensidade)
-                nome = destino / f"{imagem.stem}_aug_{i:02d}{imagem.suffix}"
-                cv2.imwrite(str(nome), aug)
-                geradas += 1
-        return ResultadoPreparacaoDataset(raiz_categoria, len(fontes), geradas, "aumento concluído")
-
-    def _extrair_arquivo(self, arquivo: Path, destino: Path) -> None:
-        sufixos = "".join(arquivo.suffixes).lower()
-        if arquivo.suffix.lower() == ".zip":
-            with zipfile.ZipFile(arquivo) as zf:
-                zf.extractall(destino)
-        elif sufixos.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz")):
-            with tarfile.open(arquivo) as tf:
-                tf.extractall(destino)
-        else:
-            raise ValueError(f"Formato de arquivo não suportado para extração: {arquivo}")
-
-    def _encontrar_categoria(self, raiz: Path, categoria: str) -> Path:
-        candidatos = [p for p in Path(raiz).rglob(categoria) if p.is_dir()]
-        for candidato in candidatos:
-            if (candidato / "train").exists() and (candidato / "test").exists():
-                return candidato
-        if Path(raiz).name == categoria and (Path(raiz) / "train").exists():
-            return Path(raiz)
-        raise FileNotFoundError(f"Não foi possível localizar a categoria {categoria!r} dentro de {raiz}")
-
-    def _iterar_imagens(self, raiz: Path):
-        for arquivo in sorted(Path(raiz).rglob("*")):
-            if arquivo.is_file() and arquivo.suffix.lower() in EXTENSOES_IMAGEM:
-                yield arquivo
-
-    def _variar_imagem(self, img: np.ndarray, intensidade: str = "media") -> np.ndarray:
-        h, w = img.shape[:2]
-        escala_int = {"leve": 0.65, "media": 1.0, "forte": 1.45}.get(intensidade, 1.0)
-
-        # Rotação, escala e translação preservam a identidade, mas testam robustez geométrica.
-        angulo = float(self.rng.uniform(-7.0, 7.0) * escala_int)
-        escala = float(self.rng.uniform(0.94, 1.06))
-        matriz = cv2.getRotationMatrix2D((w / 2, h / 2), angulo, escala)
-        matriz[0, 2] += float(self.rng.uniform(-4, 4) * escala_int)
-        matriz[1, 2] += float(self.rng.uniform(-4, 4) * escala_int)
-        out = cv2.warpAffine(img, matriz, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-
-        # Pequena deformação por cisalhamento para simular perspectiva/posicionamento imperfeito.
-        if self.rng.random() < 0.45:
-            cis = float(self.rng.uniform(-0.035, 0.035) * escala_int)
-            mat_cis = np.float32([[1, cis, -cis * h / 2], [cis * 0.25, 1, -cis * w / 8]])
-            out = cv2.warpAffine(out, mat_cis, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
-
-        if self.rng.random() < 0.65:
-            fator = float(self.rng.uniform(0.52, 0.85 if intensidade != "forte" else 0.72))
-            pequena = cv2.resize(out, (max(8, int(w * fator)), max(8, int(h * fator))), interpolation=cv2.INTER_AREA)
-            out = cv2.resize(pequena, (w, h), interpolation=cv2.INTER_LINEAR)
-
-        if self.rng.random() < 0.55:
-            k = 3 if intensidade != "forte" else 5
-            out = cv2.GaussianBlur(out, (k, k), 0)
-
-        ruido_sigma = float(self.rng.uniform(2, 9) * escala_int)
-        ruido = self.rng.normal(0, ruido_sigma, out.shape).astype(np.int16)
-        out = np.clip(out.astype(np.int16) + ruido, 0, 255).astype(np.uint8)
-
-        alpha = float(self.rng.uniform(0.88, 1.12))
-        beta = float(self.rng.uniform(-12, 12) * escala_int)
-        out = np.clip(out.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
-        return out
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212

@@ -2,11 +2,6 @@
 from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
-<<<<<<< HEAD
-=======
-from dataclasses import replace
-
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212
 from src.domain.enums import ClasseReal
 from src.domain.value_objects import ConfiguracaoSimulacao, ParametrosHumanos
 from src.infrastructure.dataset.demo_factory import gerar_base_demo
@@ -30,21 +25,13 @@ def montar_simulacao(caminho_dataset: Path, config: ConfiguracaoSimulacao) -> tu
     repo = preparar_repositorio(caminho_dataset)
     amostras = repo.listar_amostras()
     conformes = [a for a in amostras if a.classe_esperada == ClasseReal.CONFORME and "train" in a.origem]
-<<<<<<< HEAD
     if not conformes: conformes = [a for a in amostras if a.classe_esperada == ClasseReal.CONFORME]
     inspetor_visao = OpenCVVisionInspector(margem_relativa={"facil":0.24,"medio":0.18,"dificil":0.12}.get(config.dificuldade,0.18))
-=======
-    if not conformes:
-        conformes = [a for a in amostras if a.classe_esperada == ClasseReal.CONFORME]
-
-    inspetor_visao = OpenCVVisionInspector(margem_relativa=_margem_visao(config.dificuldade))
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212
     inspetor_visao.calibrar(conformes)
     sensor_massa = SimulatedMassSensor(_massa_por_dificuldade(config), config.semente)
     celula = AutomatedInspectionCell(sensor_massa, inspetor_visao, config.tempos_maquina, config.semente)
     return SimulationEngine(celula, _criar_operadores(config)), repo, inspetor_visao
 
-<<<<<<< HEAD
 
 def _massa_por_dificuldade(config: ConfiguracaoSimulacao):
     if config.dificuldade == "facil": return replace(config.massa, prob_massa_fora_em_defeito=0.30, desvio_padrao_nao_conforme_g=0.85)
@@ -67,65 +54,3 @@ def _criar_operadores(config: ConfiguracaoSimulacao) -> list[HumanOperatorModel]
             taxa_fadiga_por_peca=0.006+(0.003 if config.dificuldade=='dificil' else 0)+linha,
         ), semente=config.semente+17*(i+1)))
     return ops
-=======
-    operadores = _criar_operadores(config)
-    return SimulationEngine(celula, operadores), repo, inspetor_visao
-
-
-def _massa_por_dificuldade(config: ConfiguracaoSimulacao):
-    """Ajusta a severidade da massa simulada sem alterar o objeto original."""
-    if config.dificuldade == "facil":
-        return replace(config.massa, prob_massa_fora_em_defeito=0.30, desvio_padrao_nao_conforme_g=0.85)
-    if config.dificuldade == "dificil":
-        return replace(config.massa, prob_massa_fora_em_defeito=0.62, desvio_padrao_nao_conforme_g=1.35)
-    return config.massa
-
-
-def _margem_visao(dificuldade: str) -> float:
-    """Ajusta o rigor geométrico do OpenCV conforme o cenário."""
-    return {
-        "facil": 0.24,
-        "medio": 0.18,
-        "dificil": 0.12,
-    }.get(dificuldade, 0.18)
-
-
-def _criar_operadores(config: ConfiguracaoSimulacao) -> list[HumanOperatorModel]:
-    """Cria operadores competentes com variações realistas de perfil."""
-    perfis = {
-        "media": [
-            ("Ana", 0.88, 0.90, 0.76, 0.045),
-            ("Bruno", 0.86, 0.89, 0.72, 0.055),
-            ("Carla", 0.90, 0.88, 0.78, 0.042),
-        ],
-        "alta": [
-            ("Ana", 0.94, 0.95, 0.88, 0.020),
-            ("Bruno", 0.91, 0.93, 0.82, 0.030),
-            ("Carla", 0.96, 0.92, 0.90, 0.018),
-        ],
-        "elite": [
-            ("Ana", 0.97, 0.97, 0.93, 0.012),
-            ("Bruno", 0.95, 0.96, 0.91, 0.015),
-            ("Carla", 0.98, 0.95, 0.94, 0.010),
-        ],
-    }
-    dificuldade_bonus = {"facil": -0.010, "medio": 0.0, "dificil": 0.018}.get(config.dificuldade, 0.0)
-    escolhidos = perfis.get(config.competencia_humana, perfis["alta"])
-    operadores: list[HumanOperatorModel] = []
-    for i, (nome, habilidade_visual, habilidade_metrica, resistencia, distracao) in enumerate(escolhidos):
-        operadores.append(
-            HumanOperatorModel(
-                ParametrosHumanos(
-                    nome=nome,
-                    habilidade_visual=habilidade_visual,
-                    habilidade_metrica=habilidade_metrica,
-                    resistencia_cansaco=resistencia,
-                    prob_distracao_base=max(0.005, distracao + dificuldade_bonus),
-                    prob_duvida_base=0.060 + max(0.0, dificuldade_bonus * 2.0),
-                    sensibilidade_defeito_sutil=0.84 if config.dificuldade != "dificil" else 0.78,
-                ),
-                semente=config.semente + 10 * (i + 1),
-            )
-        )
-    return operadores
->>>>>>> 5b469796278c0b3b1eee7c98c36312681a6dd212
