@@ -197,3 +197,19 @@ O gerador de imagens sintéticas foi ajustado para aplicar defeitos apenas sobre
 O pipeline OpenCV passou a retirar o furo central da análise superficial, mede textura residual local, bordas dentro da peça, linearidade de riscos por linhas prováveis e razão entre contorno e casco convexo. Isso reforça a leitura de tamanho, forma, deformação e defeitos superficiais sem usar o gabarito da peça como resposta.
 
 O modelo humano foi suavizado para evitar comportamento exagerado. A fadiga cresce de forma discreta conforme dificuldade e experiência, a recuperação ocorre em eventos a cada 0,5 s quando o operador fica ocioso, e dúvida/distração influenciam tempo e confiança sem tornar o operador artificialmente incapaz.
+
+## Migração da interface para Qt/PySide6
+
+A interface principal `python main.py game` foi migrada de Pygame para Qt/PySide6. A troca foi feita para resolver limitações de fullscreen, escala 16:9, nitidez de texto e necessidade de alternar entre visão física da célula e visão lógica Ladder/CLP. A camada antiga `game_pygame.py` permanece apenas como compatibilidade de importação; ela redireciona para a nova interface Qt.
+
+A tela Qt trabalha em janela redimensionável e fullscreen nativo (`F11`). O ciclo temporal usa `QTimer`, e a pintura é feita com `QPainter`, o que melhora a renderização vetorial de textos, painéis, esteiras e diagrama Ladder. Durante a simulação, `L` alterna entre a visualização do processo físico e o diagrama Ladder virtual, onde contatos e bobinas ficam verdes conforme os sinais lógicos estão verdadeiros.
+
+A simulação industrial usa cadência fixa e filas. A linha não acelera artificialmente para esconder gargalos; quando a máquina ou os humanos atrasam, as peças acumulam no alimentador. A máquina funciona em pipeline: quando uma peça já saiu da balança e avançou para foto/OpenCV, a mesma esteira pode receber outra peça na etapa de pesagem. Isso permite simular escala maior com até três esteiras automatizadas e até nove operadores humanos.
+
+Para ensaios longos, use o fator de tempo:
+
+```bash
+python main.py game --dataset data/processed/catalogo_simulacao --limite 500 --tempo 2.0
+```
+
+Os valores aceitos são `1.0`, `2.0` e `4.0`. O fator acelera a simulação inteira, sem alterar a ordem lógica dos eventos.

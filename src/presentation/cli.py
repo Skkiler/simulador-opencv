@@ -19,6 +19,7 @@ def _config_from_args(args: argparse.Namespace) -> ConfiguracaoSimulacao:
         competencia_humana=getattr(args,"competencia","alta"), quantidade_humanos=getattr(args,"humanos",9),
         quantidade_esteiras_maquina=getattr(args,"maquinas",1), taxa_aceite_visual=getattr(args,"taxa_aceite_visual",0.24),
         tolerancia_tamanho_relativa=getattr(args,"tol_tamanho",0.12), tolerancia_deformacao=getattr(args,"tol_deformacao",0.18),
+        fator_tempo=float(getattr(args,"tempo",1.0)),
     )
 
 def cmd_demo(args):
@@ -70,8 +71,8 @@ def cmd_simular(args):
     for s in sumarios: print(f"{s.nome_agente}: acc={s.acuracia:.2%}, tempo={s.tempo_medio_s:.2f}s, prod={s.produtividade_pecas_h:.1f} peças/h")
 
 def cmd_game(args):
-    from src.presentation.game_pygame import iniciar_interface_game
-    iniciar_interface_game(Path(args.dataset), _config_from_args(args))
+    from src.presentation.qt_industrial_simulator import iniciar_interface_qt
+    iniciar_interface_qt(Path(args.dataset), _config_from_args(args))
 
 def _args_cenario(p):
     p.add_argument('--dificuldade', choices=['facil','medio','dificil'], default='medio')
@@ -82,6 +83,7 @@ def _args_cenario(p):
     p.add_argument('--taxa-aceite-visual', dest='taxa_aceite_visual', type=float, default=0.24)
     p.add_argument('--tol-tamanho', type=float, default=0.12)
     p.add_argument('--tol-deformacao', type=float, default=0.18)
+    p.add_argument('--tempo', type=float, choices=[1.0,2.0,4.0], default=1.0, help='fator de aceleração temporal da simulação Qt')
     p.add_argument('--semente', type=int, default=42)
 
 def main():

@@ -132,5 +132,6 @@ class ConfiguracaoSimulacao:
     taxa_aceite_visual: float = 0.24
     tolerancia_tamanho_relativa: float = 0.12
     tolerancia_deformacao: float = 0.18
+    fator_tempo: float = 1.0
     massa: ConfiguracaoMassa = field(default_factory=ConfiguracaoMassa)
     tempos_maquina: ConfiguracaoTemposMaquina = field(default_factory=ConfiguracaoTemposMaquina)
