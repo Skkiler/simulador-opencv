@@ -114,7 +114,11 @@ class MVTecDatasetPreprocessor:
                 out = self._variar_imagem_realista(out, tipo, "medio")
                 status = "real_variada"
             if classe == "conforme" and self.rng.random() < taxa_defeito_sintetico:
-                tipo_final = str(self.rng.choice(["risco", "risco_curvo", "arranho_fino", "deformacao", "mancha", "contaminacao", "micro_entalhe", "desgaste_borda"]))
+                tipo_final = str(self.rng.choice([
+                    "risco", "risco_curvo", "arranho_fino", "deformacao",
+                    "mancha", "contaminacao", "micro_entalhe", "desgaste_borda",
+                    "sulco_borda", "pitting", "opacidade_local"
+                ]))
                 out = self._aplicar_defeito_sintetico(out, tipo_final, "medio")
                 classe_final = "nao_conforme"
                 status = "sintetica_defeito_material"
@@ -210,7 +214,11 @@ class MVTecDatasetPreprocessor:
         h, w = out.shape[:2]
         material = self._mascara_material(out)
         material = cv2.erode(material, np.ones((3, 3), np.uint8), iterations=1)
-        pts = np.column_stack(np.where(material > 0))
+        dist = cv2.distanceTransform((material > 0).astype(np.uint8), cv2.DIST_L2, 3)
+        safe = np.where(dist > 3.0, 255, 0).astype(np.uint8)
+        pts = np.column_stack(np.where(safe > 0))
+        if pts.size == 0:
+            pts = np.column_stack(np.where(material > 0))
         if pts.size == 0:
             return out
         mult = {"leve": 0.65, "medio": 1.0, "forte": 1.35}.get(intensidade, 1.0)
@@ -219,6 +227,15 @@ class MVTecDatasetPreprocessor:
             y, x = pts[int(self.rng.integers(0, len(pts)))]
             return int(x), int(y)
 
+        def limitar_ao_material(x1, y1, x2, y2):
+            # Se o ponto final cair fora da peça, reduz o segmento até voltar à região útil.
+            for frac in np.linspace(1.0, 0.25, 12):
+                xx = int(np.clip(x1 + (x2 - x1) * frac, 0, w - 1))
+                yy = int(np.clip(y1 + (y2 - y1) * frac, 0, h - 1))
+                if material[yy, xx] > 0:
+                    return xx, yy
+            return x1, y1
+
         tipo = self._normalizar_tipo(tipo)
         if tipo in {"risco", "risco_curvo", "arranho_fino"}:
             qtd = int(self.rng.integers(3, 7)) if tipo == "arranho_fino" else int(self.rng.integers(1, 3))
@@ -226,9 +243,10 @@ class MVTecDatasetPreprocessor:
                 scratch = np.zeros((h, w), dtype=np.uint8)
                 x1, y1 = ponto_material()
                 angle = float(self.rng.uniform(0, 2 * math.pi))
-                length = int(self.rng.integers(max(18, w // 10), max(20, w // 3)) * mult)
-                x2 = int(np.clip(x1 + math.cos(angle) * length, 0, w - 1))
-                y2 = int(np.clip(y1 + math.sin(angle) * length, 0, h - 1))
+                length = int(self.rng.integers(max(14, w // 12), max(18, w // 4)) * mult)
+                x2_raw = int(np.clip(x1 + math.cos(angle) * length, 0, w - 1))
+                y2_raw = int(np.clip(y1 + math.sin(angle) * length, 0, h - 1))
+                x2, y2 = limitar_ao_material(x1, y1, x2_raw, y2_raw)
                 thickness = max(1, int(self.rng.integers(1, 3) * mult))
                 if tipo == "risco_curvo":
                     xm = int((x1 + x2) / 2 + self.rng.uniform(-20, 20) * mult)
@@ -244,8 +262,8 @@ class MVTecDatasetPreprocessor:
                 dark = cv2.GaussianBlur(scratch, (3, 3), 0)
                 rim = cv2.dilate(scratch, np.ones((3, 3), np.uint8), iterations=1)
                 rim = cv2.subtract(rim, scratch)
-                out = self._aplicar_delta_grayscale(out, dark, -float(self.rng.uniform(18, 45) * mult))
-                out = self._aplicar_delta_grayscale(out, rim, float(self.rng.uniform(4, 14) * mult))
+                out = self._aplicar_delta_grayscale(out, dark, -float(self.rng.uniform(12, 32) * mult))
+                out = self._aplicar_delta_grayscale(out, rim, float(self.rng.uniform(3, 9) * mult))
         elif tipo in {"deformacao", "amassado", "micro_entalhe"}:
             dent = np.zeros((h, w), dtype=np.uint8)
             x, y = ponto_material()
@@ -270,15 +288,30 @@ class MVTecDatasetPreprocessor:
                 out = self._aplicar_delta_grayscale(out, wear, -float(self.rng.uniform(16, 38) * mult))
                 edge = cv2.Canny(wear, 30, 100)
                 out = self._aplicar_delta_grayscale(out, edge, float(self.rng.uniform(4, 12) * mult))
-        elif tipo in {"mancha", "contaminacao", "desconhecido"}:
+        elif tipo in {"sulco_borda", "pitting"}:
+            edge_zone = cv2.subtract(material, cv2.erode(material, np.ones((9, 9), np.uint8), iterations=1))
+            source = edge_zone if tipo == "sulco_borda" else material
+            source_pts = np.column_stack(np.where(source > 0))
+            if source_pts.size:
+                defect = np.zeros((h, w), dtype=np.uint8)
+                qtd = int(self.rng.integers(4, 10)) if tipo == "pitting" else int(self.rng.integers(2, 5))
+                for _ in range(qtd):
+                    yy, xx = source_pts[int(self.rng.integers(0, len(source_pts)))]
+                    rx = int(self.rng.integers(2, 7) * mult)
+                    ry = int(self.rng.integers(2, 6) * mult)
+                    cv2.ellipse(defect, (int(xx), int(yy)), (rx, ry), float(self.rng.uniform(0, 180)), 0, 360, 255, -1, cv2.LINE_AA)
+                defect = cv2.bitwise_and(cv2.GaussianBlur(defect, (5, 5), 0), material)
+                out = self._aplicar_delta_grayscale(out, defect, -float(self.rng.uniform(8, 24) * mult))
+        elif tipo in {"opacidade_local", "mancha", "contaminacao", "desconhecido"}:
             blob = np.zeros((h, w), dtype=np.uint8)
             for _ in range(int(self.rng.integers(1, 4))):
                 x, y = ponto_material()
                 r = int(self.rng.integers(7, 22) * mult)
                 cv2.circle(blob, (x, y), r, 255, -1, cv2.LINE_AA)
             blob = cv2.bitwise_and(cv2.GaussianBlur(blob, (9, 9), 0), material)
-            out = self._aplicar_delta_grayscale(out, blob, -float(self.rng.uniform(10, 28) * mult))
-            stain_noise = self.rng.normal(0, 2.5 * mult, out.shape[:2]).astype(np.float32)
+            delta = -float(self.rng.uniform(7, 22) * mult) if tipo != "opacidade_local" else float(self.rng.uniform(-10, 10) * mult)
+            out = self._aplicar_delta_grayscale(out, blob, delta)
+            stain_noise = self.rng.normal(0, 1.8 * mult, out.shape[:2]).astype(np.float32)
             for c in range(3):
                 chan = out[:, :, c].astype(np.float32)
                 chan[blob > 0] = np.clip(chan[blob > 0] + stain_noise[blob > 0], 0, 255)
@@ -355,6 +388,12 @@ class MVTecDatasetPreprocessor:
             return "amassado"
         if "notch" in nome or "entalhe" in nome:
             return "micro_entalhe"
+        if "sulco" in nome:
+            return "sulco_borda"
+        if "pitting" in nome or "pit" in nome:
+            return "pitting"
+        if "opacidade" in nome or "opaco" in nome:
+            return "opacidade_local"
         if "desgaste" in nome or "borda" in nome or "lasca" in nome:
             return "desgaste_borda"
         if "color" in nome or "mancha" in nome:

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -146,6 +146,9 @@ class HumanPost:
 class PlcSignals:
     feed_ready: bool = False
     motor_main: bool = False
+    machine_queue_waiting: bool = False
+    machine_lane_free: bool = False
+    machine_transport: bool = False
     sensor_peso: bool = False
     peso_ok: bool = False
     camera_start: bool = False
@@ -154,8 +157,13 @@ class PlcSignals:
     decision_ok: bool = False
     reject_gate: bool = False
     human_feed: bool = False
+    human_queue_waiting: bool = False
+    human_post_free: bool = False
+    human_arrived: bool = False
     human_busy: bool = False
     human_decision: bool = False
+    human_approve: bool = False
+    human_reject: bool = False
 
 
 class IndustrialQtSim(QWidget):  # type: ignore[misc]
@@ -196,6 +204,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         self.last_image: Optional[QImage] = None
         self.last_name = "---"
         self.plc = PlcSignals()
+        self.signal_hold: dict[str, float] = {}
         self.final_lines: list[str] = []
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -312,7 +321,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             tempos_maquina=self.config.tempos_maquina,
         )
         self.engine, self.repo, _ = montar_simulacao(dataset, cfg)
-        self.samples = self.repo.listar_amostras(self.options.pecas)
+        base_samples = self.repo.listar_amostras(None)
+        self.samples = self._expand_samples(base_samples, self.options.pecas)
         self.idx_machine = 0
         self.idx_human = 0
         self.feed_machine_s = 0.0
@@ -328,7 +338,25 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         self.last_image = None
         self.last_name = "---"
         self.plc = PlcSignals()
+        self.signal_hold = {}
         self.state = "processo"
+
+    def _expand_samples(self, base_samples: list[AmostraPeca], target: int) -> list[AmostraPeca]:
+        """Garante que simulações longas usem a quantidade solicitada.
+
+        Se o catálogo tiver menos imagens que o número de peças configurado, a
+        fila é repetida com identificadores sequenciais. A imagem e o gabarito
+        continuam reais/derivados do catálogo; apenas a instância da peça muda.
+        """
+        if target <= 0:
+            return []
+        if not base_samples:
+            return []
+        expanded: list[AmostraPeca] = []
+        for i in range(target):
+            src = base_samples[i % len(base_samples)]
+            expanded.append(replace(src, id_peca=f"{src.id_peca}__seq_{i+1:05d}"))
+        return expanded
 
     def update_sim(self, dt: float) -> None:
         self.elapsed += dt
@@ -401,6 +429,10 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         # Pipeline real: a pesagem pode receber nova peça quando a anterior já saiu da balança.
         return all(job.stage >= 2 for job in lane.jobs) and len(lane.jobs) < 4
 
+    def _human_dispatch_order(self) -> list[HumanPost]:
+        """Prioriza a ordem física da esteira: direita -> esquerda, linha a linha."""
+        return sorted(self.humans, key=lambda h: (h.idx // 3, -(h.idx % 3)))
+
     def _update_humans(self, dt: float) -> None:
         self.feed_human_s += dt
         while self.idx_human < len(self.samples) and self.feed_human_s >= self.options.intervalo:
@@ -410,12 +442,17 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             self.human_queue.append(sample)
             self._show(sample)
 
-        for post in self.humans:
+        for post in self._human_dispatch_order():
             if post.livre and self.human_queue:
                 sample = self.human_queue.pop(0)
                 post.travelling = sample
                 post.travel_t = 0.0
-                post.travel_dur = 1.25 + (post.idx % 3) * 0.10
+                row, col = divmod(post.idx, 3)
+                # Velocidade visual constante: postos mais distantes recebem depois
+                # porque o trajeto é maior, não porque foi imposto um tempo-alvo.
+                distancia_colunas = 2 - col
+                distancia_linhas = row * 0.35
+                post.travel_dur = max(0.55, 0.58 + distancia_colunas * 0.46 + distancia_linhas)
             elif post.travelling is not None:
                 post.travel_t += dt
                 if post.travel_t >= post.travel_dur:
@@ -440,20 +477,53 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
                 if hasattr(post.operador, "recuperar"):
                     post.operador.recuperar(dt)
 
+    def _hold_signal(self, name: str, active: bool, hold_s: float = 0.85) -> bool:
+        """Mantém pulsos lógicos visíveis no Ladder por alguns frames."""
+        if active:
+            self.signal_hold[name] = self.elapsed + hold_s
+            return True
+        return self.signal_hold.get(name, -1.0) >= self.elapsed
+
     def _update_plc(self) -> None:
         machine_jobs = [job for lane in self.machine_lanes for job in lane.jobs]
-        self.plc.feed_ready = bool(self.machine_queue)
+        raw_feed = bool(self.machine_queue)
+        raw_lane_free = any(self._lane_can_accept(lane) for lane in self.machine_lanes)
+        raw_transport = any(job.stage in {0, 2, 4} for job in machine_jobs)
+        raw_sensor_peso = any(job.stage == 1 for job in machine_jobs)
+        raw_peso_ok = any(job.stage >= 2 for job in machine_jobs)
+        raw_camera = any(job.stage == 3 for job in machine_jobs)
+        raw_cv_done = any(job.result is not None for job in machine_jobs)
+        raw_dec_ok = any(job.result and job.result.decisao == DecisaoInspecao.APROVADA for job in machine_jobs)
+        raw_reject = any(job.result and job.result.decisao == DecisaoInspecao.REPROVADA for job in machine_jobs)
+
+        self.plc.machine_queue_waiting = self._hold_signal("machine_queue", raw_feed, 0.65)
+        self.plc.machine_lane_free = raw_lane_free
+        self.plc.feed_ready = self.plc.machine_queue_waiting and raw_lane_free
+        self.plc.machine_transport = self._hold_signal("machine_transport", raw_transport, 0.45)
         self.plc.motor_main = bool(machine_jobs) or bool(self.machine_queue)
-        self.plc.sensor_peso = any(job.stage == 1 for job in machine_jobs)
-        self.plc.peso_ok = any(job.stage >= 2 for job in machine_jobs)
-        self.plc.camera_start = any(job.stage == 3 for job in machine_jobs)
-        self.plc.opencv_busy = any(job.stage == 3 and job.result is None for job in machine_jobs)
-        self.plc.opencv_done = any(job.result is not None for job in machine_jobs)
-        self.plc.decision_ok = any(job.result and job.result.decisao == DecisaoInspecao.APROVADA for job in machine_jobs)
-        self.plc.reject_gate = any(job.result and job.result.decisao == DecisaoInspecao.REPROVADA for job in machine_jobs)
-        self.plc.human_feed = bool(self.human_queue)
-        self.plc.human_busy = any(not h.livre for h in self.humans)
-        self.plc.human_decision = any(h.result is not None for h in self.humans)
+        self.plc.sensor_peso = self._hold_signal("sensor_peso", raw_sensor_peso, 0.90)
+        self.plc.peso_ok = self._hold_signal("peso_ok", raw_peso_ok, 0.70)
+        self.plc.camera_start = self._hold_signal("camera_start", raw_camera, 0.90)
+        self.plc.opencv_busy = raw_camera and not raw_cv_done
+        self.plc.opencv_done = self._hold_signal("opencv_done", raw_cv_done, 1.20)
+        self.plc.decision_ok = self._hold_signal("decision_ok", raw_dec_ok, 1.00)
+        self.plc.reject_gate = self._hold_signal("reject_gate", raw_reject, 1.00)
+
+        raw_h_queue = bool(self.human_queue)
+        raw_h_free = any(h.livre for h in self.humans)
+        raw_h_arrived = any(h.travelling is not None and h.travel_t >= h.travel_dur * 0.92 for h in self.humans)
+        raw_h_busy = any(h.item is not None or h.travelling is not None for h in self.humans)
+        raw_h_decision = any(h.item is not None and h.result is not None for h in self.humans)
+        raw_h_approve = any(h.result and h.result.decisao == DecisaoInspecao.APROVADA for h in self.humans)
+        raw_h_reject = any(h.result and h.result.decisao == DecisaoInspecao.REPROVADA for h in self.humans)
+        self.plc.human_queue_waiting = self._hold_signal("human_queue", raw_h_queue, 0.65)
+        self.plc.human_post_free = raw_h_free
+        self.plc.human_feed = self._hold_signal("human_feed", raw_h_queue and raw_h_free, 0.90)
+        self.plc.human_arrived = self._hold_signal("human_arrived", raw_h_arrived, 0.90)
+        self.plc.human_busy = raw_h_busy
+        self.plc.human_decision = self._hold_signal("human_decision", raw_h_decision, 1.10)
+        self.plc.human_approve = self._hold_signal("human_approve", raw_h_approve, 0.90)
+        self.plc.human_reject = self._hold_signal("human_reject", raw_h_reject, 0.90)
 
     def _show(self, sample: AmostraPeca) -> None:
         self.last_image = _qimage(sample.caminho_imagem)
@@ -557,8 +627,11 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         self._image_box(p, human_img, PURPLE, "ORIGEM HUMANOS")
         self._score_box(p, QRect(250, 92, 310, 170), BLUE, "SCORE MÁQUINA", self.score_m)
         self._score_box(p, QRect(self.width() - 560, 92, 310, 170), PURPLE, "SCORE HUMANOS", self.score_h)
-        machine_panel = QRect(38, 340, int(self.width() * 0.45), 320)
-        human_panel = QRect(self.width() - 38 - int(self.width() * 0.45), 340, int(self.width() * 0.45), 320)
+        panel_y = max(300, int(self.height() * 0.33))
+        panel_h = min(420, max(330, self.height() - panel_y - 170))
+        panel_w = int(self.width() * 0.455)
+        machine_panel = QRect(38, panel_y, panel_w, panel_h)
+        human_panel = QRect(self.width() - 38 - panel_w, panel_y, panel_w, panel_h)
         self._machine_panel(p, machine_panel, machine_img)
         self._human_panel(p, human_panel, human_img)
         self._text(p, QRect(0, self.height() - 42, self.width(), 20), "peças verdes indicam aprovação; vermelhas indicam reprovação. O modo Ladder pisca os sinais reais da célula.", MUTED, 10, False, Qt.AlignHCenter)
@@ -591,12 +664,21 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             y += 18
 
     def _machine_panel(self, p: QPainter, rect: QRect, origin: QRect) -> None:
-        self._panel(p, rect, BLUE, f"ESTEIRA AUTOMATIZADA // {self.options.maquinas} LINHA(S)")
-        # Conexão visual: origem -> tronco vertical -> linhas internas.
+        self._panel(p, rect, BLUE, "")
+        self._text(
+            p,
+            QRect(rect.x() + rect.width() // 2 - 220, rect.y() - 30, 430, 24),
+            f"ESTEIRA AUTOMATIZADA // {self.options.maquinas} LINHA(S)",
+            BLUE,
+            11,
+            True,
+            Qt.AlignHCenter | Qt.AlignVCenter,
+        )
         x_trunk = rect.x() + 88
         y_top = origin.bottom()
-        self._draw_track_v(p, x_trunk, y_top, rect.y() + 46, BLUE, direction=1)
-        lane_ys = [rect.y() + 90 + i * (rect.height() - 135) / max(1, self.options.maquinas - 1) for i in range(self.options.maquinas)]
+        lane_ys = [rect.y() + 78 + i * (rect.height() - 124) / max(1, self.options.maquinas - 1) for i in range(self.options.maquinas)]
+        # Tronco esquerdo contínuo: entra da imagem, atravessa o painel e alimenta todas as linhas.
+        self._draw_track_v(p, x_trunk, y_top, rect.bottom() - 48, BLUE, direction=1)
         for i, y in enumerate(lane_ys):
             self._draw_track_h(p, x_trunk, int(y), rect.right() - 46, BLUE, direction=1)
             for label, frac in [("PESO", 0.28), ("FOTO", 0.56), ("DEC", 0.86)]:
@@ -604,6 +686,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
                 p.setPen(QPen(BLUE, 2))
                 p.drawLine(sx, int(y) - 48, sx, int(y) + 48)
                 self._text(p, QRect(sx - 40, int(y) - 70, 80, 18), label, WHITE, 8, True, Qt.AlignHCenter)
+        # Reforço do tronco em primeiro plano nas junções: vertical sobre horizontal.
+        self._draw_track_v(p, x_trunk, max(y_top, rect.y() + 36), rect.bottom() - 48, BLUE, direction=1)
         for lane_idx, lane in enumerate(self.machine_lanes):
             y = lane_ys[min(lane_idx, len(lane_ys) - 1)]
             for job in lane.jobs:
@@ -611,8 +695,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
                 approved = job.result.decisao == DecisaoInspecao.APROVADA if job.result else True
                 self._piece(p, x, yy, approved)
                 self._text(p, QRect(x - 20, yy + 18, 70, 12), job.item.id_peca[-7:], WHITE, 8, True, Qt.AlignLeft)
-        for qidx, sample in enumerate(self.machine_queue[:8]):
-            self._piece(p, x_trunk - 8, rect.y() + 55 + qidx * 22, True, size=14)
+        for qidx, sample in enumerate(self.machine_queue[:10]):
+            self._piece(p, x_trunk - 8, rect.y() + 48 + qidx * 20, True, size=14)
 
     def _machine_position(self, rect: QRect, x_trunk: int, lane_y: int, job: MachineJob) -> tuple[int, int]:
         end_x = rect.right() - 58
@@ -625,18 +709,31 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         return x, lane_y - 8
 
     def _human_panel(self, p: QPainter, rect: QRect, origin: QRect) -> None:
-        self._panel(p, rect, PURPLE, f"BANCADA HUMANA // {self.options.humanos} POSTOS")
+        self._panel(p, rect, PURPLE, "")
+        self._text(
+            p,
+            QRect(rect.x() + rect.width() // 2 - 220, rect.y() - 30, 430, 24),
+            f"BANCADA HUMANA // {self.options.humanos} POSTOS",
+            PURPLE,
+            11,
+            True,
+            Qt.AlignHCenter | Qt.AlignVCenter,
+        )
         x_trunk = rect.right() - 88
         y_top = origin.bottom()
-        self._draw_track_v(p, x_trunk, y_top, rect.y() + 46, PURPLE, direction=1)
         rows = max(1, math.ceil(self.options.humanos / 3))
-        row_ys = [rect.y() + 82 + i * (rect.height() - 125) / max(1, rows - 1) for i in range(rows)]
+        row_ys = [rect.y() + 78 + i * (rect.height() - 124) / max(1, rows - 1) for i in range(rows)]
+        # Tronco direito contínuo: vem da origem, entra no painel e alimenta todas as baias.
+        self._draw_track_v(p, x_trunk, y_top, rect.bottom() - 48, PURPLE, direction=1)
         for y in row_ys:
             self._draw_track_h(p, x_trunk, int(y), rect.x() + 50, PURPLE, direction=-1)
+        # Reforça o tronco em primeiro plano nas junções para não parecer interrompido.
+        self._draw_track_v(p, x_trunk, max(y_top, rect.y() + 36), rect.bottom() - 48, PURPLE, direction=1)
         for idx, post in enumerate(self.humans):
             row, col = divmod(idx, 3)
             y = int(row_ys[min(row, len(row_ys)-1)])
-            x = int(rect.x() + 110 + col * ((rect.width() - 220) / 2))
+            # Disposição visual: H1/H4/H7 ficam à direita, próximos ao alimentador.
+            x = int(rect.x() + 110 + (2 - col) * ((rect.width() - 220) / 2))
             self._human_sprite(p, x, y - 66, self._human_color(post))
             self._text(p, QRect(x - 25, y - 88, 50, 16), f"H{idx+1}", WHITE, 8, True, Qt.AlignHCenter)
             status = "livre"
@@ -648,51 +745,84 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             p.setPen(QPen(PURPLE, 2))
             p.drawLine(x, y - 52, x, y + 25)
             if post.travelling is not None:
-                tx = int(x_trunk - min(1.0, post.travel_t / max(post.travel_dur, 0.01)) * (x_trunk - x))
+                prog = min(1.0, post.travel_t / max(post.travel_dur, 0.01))
+                tx = int(x_trunk - prog * (x_trunk - x))
                 self._piece(p, tx, y - 8, True, 15)
             elif post.item is not None and post.result is not None:
                 approved = post.result.decisao == DecisaoInspecao.APROVADA
                 self._piece(p, x - 8, y - 8, approved, 15)
-        for qidx, sample in enumerate(self.human_queue[:9]):
-            self._piece(p, x_trunk - 8, rect.y() + 55 + qidx * 18, True, 13)
+        for qidx, sample in enumerate(self.human_queue[:12]):
+            self._piece(p, x_trunk - 8, rect.y() + 48 + qidx * 17, True, 13)
 
     def _draw_ladder_overlay(self, p: QPainter) -> None:
-        rect = _fit_rect(self, 0.12, 0.12, 0.76, 0.75)
-        p.fillRect(rect, QColor(4, 5, 8, 236))
-        self._panel(p, rect, GREEN, "LADDER / CLP VIRTUAL")
-        left = rect.x() + 55
-        right = rect.right() - 55
-        y = rect.y() + 70
-        rungs = [
-            ("MOTOR ESTEIRA", ["START", "FILA", "NÃO EMERG"], self.plc.motor_main),
-            ("PESAGEM", ["SENSOR PESO", "TIMER 0,5s"], self.plc.sensor_peso),
-            ("FOTO / OPENCV", ["PEÇA NA CÂMERA", "TRIGGER FOTO"], self.plc.camera_start or self.plc.opencv_busy),
-            ("OPENCV OK", ["PROCESSANDO", "RESULTADO"], self.plc.opencv_done),
-            ("REJEIÇÃO", ["RESULTADO NG", "ATUADOR"], self.plc.reject_gate),
-            ("BANCADA HUMANA", ["FILA HUMANA", "POSTO LIVRE", "DECISÃO"], self.plc.human_feed or self.plc.human_busy),
-        ]
-        for label, contacts, coil in rungs:
-            self._rung(p, left, right, y, label, contacts, coil)
-            y += 74
-        self._text(p, QRect(rect.x(), rect.bottom() - 48, rect.width(), 24), "contatos verdes = verdadeiro · cinza = falso · L retorna ao processo", MUTED, 11, False, Qt.AlignHCenter)
+        """Desenha dois CLPs virtuais separados: automação e bancada humana."""
+        rect = _fit_rect(self, 0.07, 0.10, 0.86, 0.78)
+        p.fillRect(rect, QColor(4, 5, 8, 238))
+        self._panel(p, rect, GREEN, "LADDER / CLPs VIRTUAIS")
 
-    def _rung(self, p: QPainter, left: int, right: int, y: int, label: str, contacts: list[str], coil: bool) -> None:
-        p.setPen(QPen(GREY, 3))
+        gap = 28
+        half = (rect.width() - 120 - gap) // 2
+        auto_rect = QRect(rect.x() + 60, rect.y() + 62, half, rect.height() - 135)
+        human_rect = QRect(auto_rect.right() + gap, rect.y() + 62, half, rect.height() - 135)
+        self._ladder_section(
+            p,
+            auto_rect,
+            BLUE,
+            "CLP AUTOMAÇÃO / OpenCV",
+            [
+                ("MOTOR ESTEIRA", [("FILA MÁQ", self.plc.machine_queue_waiting), ("LINHA LIVRE", self.plc.machine_lane_free), ("RUN", self.plc.motor_main)], self.plc.motor_main),
+                ("TRANSPORTE", [("MOTOR", self.plc.motor_main), ("PEÇA MOV", self.plc.machine_transport), ("FILA", self.plc.machine_queue_waiting)], self.plc.machine_transport),
+                ("PESAGEM", [("SENSOR PESO", self.plc.sensor_peso), ("TIMER 0,5s", self.plc.sensor_peso), ("PESO OK", self.plc.peso_ok)], self.plc.peso_ok),
+                ("FOTO / OPENCV", [("PEÇA CÂM", self.plc.camera_start), ("TRIGGER", self.plc.camera_start), ("CV BUSY", self.plc.opencv_busy)], self.plc.camera_start or self.plc.opencv_busy),
+                ("DECISÃO", [("CV DONE", self.plc.opencv_done), ("OK", self.plc.decision_ok), ("NG", self.plc.reject_gate)], self.plc.decision_ok or self.plc.reject_gate),
+                ("ATUADOR", [("RESULTADO NG", self.plc.reject_gate), ("SAÍDA", self.plc.opencv_done)], self.plc.reject_gate),
+            ],
+        )
+        self._ladder_section(
+            p,
+            human_rect,
+            PURPLE,
+            "CLP BANCADA HUMANA",
+            [
+                ("MOTOR ESTEIRA H", [("FILA HUMANA", self.plc.human_queue_waiting), ("POSTO LIVRE", self.plc.human_post_free), ("RUN", self.plc.human_feed or self.plc.human_busy)], self.plc.human_feed or self.plc.human_busy),
+                ("ENVIO BAIA", [("PEÇA CHEG", self.plc.human_feed), ("CHEGOU", self.plc.human_arrived), ("POSTO LIVRE", self.plc.human_post_free)], self.plc.human_feed or self.plc.human_arrived),
+                ("INSPEÇÃO", [("POSTO BUSY", self.plc.human_busy), ("AGUARDA BOTÃO", self.plc.human_decision)], self.plc.human_busy),
+                ("BOTÃO HUMANO", [("APROVA", self.plc.human_approve), ("REPROVA", self.plc.human_reject), ("REGISTRO", self.plc.human_decision)], self.plc.human_decision),
+                ("SAÍDA HUMANA", [("DECISÃO OK", self.plc.human_approve), ("DECISÃO NG", self.plc.human_reject)], self.plc.human_approve or self.plc.human_reject),
+            ],
+        )
+        self._text(p, QRect(rect.x(), rect.bottom() - 48, rect.width(), 24), "CLPs separados: automação à esquerda, bancada humana à direita · contatos verdes = verdadeiro · L retorna ao processo", MUTED, 11, False, Qt.AlignHCenter)
+
+    def _ladder_section(self, p: QPainter, rect: QRect, accent: QColor, title: str, rungs: list[tuple[str, list[tuple[str, bool]], bool]]) -> None:
+        self._panel(p, rect, accent, title)
+        left = rect.x() + 34
+        right = rect.right() - 34
+        usable_h = max(1, rect.height() - 78)
+        spacing = usable_h // max(1, len(rungs))
+        y = rect.y() + 58
+        for label, contacts, coil in rungs:
+            self._rung(p, left, right, y, label, contacts, coil, accent)
+            y += spacing
+
+    def _rung(self, p: QPainter, left: int, right: int, y: int, label: str, contacts: list[tuple[str, bool]], coil: bool, accent: QColor) -> None:
+        rail = QColor(155, 165, 185)
+        p.setPen(QPen(rail, 3))
         p.drawLine(left, y, right, y)
-        p.drawLine(left, y - 28, left, y + 28)
-        p.drawLine(right, y - 28, right, y + 28)
-        x = left + 100
-        for i, name in enumerate(contacts):
-            on = coil or (i == 0 and (self.plc.feed_ready or self.plc.human_feed))
+        p.drawLine(left, y - 24, left, y + 24)
+        p.drawLine(right, y - 24, right, y + 24)
+        self._text(p, QRect(left, y - 40, 155, 18), label, accent if coil else MUTED, 9, True, Qt.AlignLeft)
+        span = max(1, right - left - 190)
+        step = min(132, max(92, span // max(1, len(contacts))))
+        x = left + 125
+        for name, on in contacts:
             color = GREEN if on else DARK_QCOLOR()
             p.setPen(QPen(color, 3))
-            p.drawLine(x, y - 18, x, y + 18)
-            p.drawLine(x + 36, y - 18, x + 36, y + 18)
-            self._text(p, QRect(x - 35, y + 22, 110, 16), name, WHITE if on else MUTED, 8, True, Qt.AlignHCenter)
-            x += 150
+            p.drawLine(x, y - 16, x, y + 16)
+            p.drawLine(x + 28, y - 16, x + 28, y + 16)
+            self._text(p, QRect(x - 35, y + 20, 105, 15), name, WHITE if on else MUTED, 7, True, Qt.AlignHCenter)
+            x += step
         p.setPen(QPen(GREEN if coil else DARK_QCOLOR(), 4))
-        p.drawEllipse(QRect(right - 92, y - 20, 40, 40))
-        self._text(p, QRect(left, y - 42, 160, 20), label, CYAN if coil else MUTED, 10, True, Qt.AlignLeft)
+        p.drawEllipse(QRect(right - 62, y - 18, 36, 36))
 
     def _draw_final(self, p: QPainter) -> None:
         rect = _fit_rect(self, 0.18, 0.15, 0.64, 0.62)
@@ -719,9 +849,9 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         p.setPen(QPen(QColor(70, 80, 98), 1))
         p.drawRect(inner)
         if title:
-            title_rect = QRect(rect.x() + 18, rect.y() - 10, min(rect.width() - 36, 330), 24)
-            p.fillRect(title_rect, BLACK)
-            self._text(p, title_rect, f" {title} ", accent, 11, True, Qt.AlignLeft | Qt.AlignVCenter)
+            # Título sem tarja preta: evita caixas visuais sobre os nomes dos scores/esteiras.
+            title_rect = QRect(rect.x() + 18, rect.y() + 4, min(rect.width() - 36, 380), 24)
+            self._text(p, title_rect, title, accent, 11, True, Qt.AlignLeft | Qt.AlignVCenter)
 
     def _button(self, p: QPainter, rect: QRect, label: str, action: Callable[[], None], color: QColor) -> None:
         p.fillRect(rect, color)
@@ -758,10 +888,10 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         p.fillRect(QRect(x + size // 3, y + size // 3, size // 3, size // 3), PANEL_DARK)
 
     def _human_sprite(self, p: QPainter, x: int, y: int, color: QColor) -> None:
-        # Retângulos vetoriais: cabeça horizontal, corpo fino, sem braços.
-        p.fillRect(QRect(x - 10, y, 20, 13), color)
-        p.fillRect(QRect(x - 7, y + 15, 14, 35), color)
-        p.fillRect(QRect(x - 13, y + 52, 26, 4), color)
+        # Cabeça vertical e corpo estreito, sem braços, para leitura mais limpa no painel.
+        p.fillRect(QRect(x - 7, y, 14, 22), color)
+        p.fillRect(QRect(x - 8, y + 25, 16, 34), color)
+        p.fillRect(QRect(x - 12, y + 62, 24, 4), color)
 
     def _human_color(self, post: HumanPost) -> QColor:
         fatigue = 0.0

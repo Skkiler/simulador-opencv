@@ -81,9 +81,11 @@ class OpenCVVisionInspector(InspetorVisao):
             if chave == "quantidade_furos":
                 limites[chave] = (1.0, max(1.0, float(np.max(valores)) + 0.1))
             elif chave in {"densidade_bordas", "contraste_local", "deformacao_contorno", "score_textura", "assimetria_horizontal", "linearidade_riscos"}:
-                limites[chave] = (max(0.0, centro - 2.5 * desvio), centro + 2.05 * desvio)
+                # Defeitos superficiais aparecem como aumento desses sinais. A faixa inferior
+                # é permissiva; a superior é mais técnica para detectar risco/mancha/deformação.
+                limites[chave] = (max(0.0, centro - 2.8 * desvio), centro + 1.85 * desvio)
             else:
-                limites[chave] = (centro - 2.35 * desvio, centro + 2.35 * desvio)
+                limites[chave] = (centro - 2.25 * desvio, centro + 2.25 * desvio)
             medias[chave] = centro
             desvios[chave] = desvio
 
@@ -151,6 +153,7 @@ class OpenCVVisionInspector(InspetorVisao):
             return 0.0, ["Perfil não calibrado."]
         soma = 0.0
         total = 0.0
+        criticos = {"deformacao_contorno", "densidade_bordas", "score_textura", "linearidade_riscos", "solidez", "razao_area_vazada", "quantidade_furos"}
         motivos: list[str] = []
         for nome, valor in attrs.como_dict().items():
             if nome not in self.perfil.limites:
@@ -158,12 +161,19 @@ class OpenCVVisionInspector(InspetorVisao):
             minimo, maximo = self.perfil.limites[nome]
             peso = self.perfil.peso(nome)
             total += peso
+            centro = self.perfil.media_atributos.get(nome, (minimo + maximo) / 2)
+            escala = max(self.perfil.desvios_atributos.get(nome, abs(maximo - minimo) / 4), 1e-6)
             if minimo <= valor <= maximo:
-                desvio = 0.0
+                # Para sinais críticos de superfície, ficar muito perto do limite superior
+                # já conta como leve alerta, pois defeitos sutis podem não ultrapassar a faixa.
+                if nome in criticos and maximo > centro and valor > centro:
+                    desvio = min(0.22, max(0.0, (valor - centro) / max(maximo - centro, 1e-6)) * 0.16)
+                else:
+                    desvio = 0.0
             else:
-                centro = self.perfil.media_atributos.get(nome, (minimo + maximo) / 2)
-                escala = max(self.perfil.desvios_atributos.get(nome, abs(maximo - minimo) / 4), 1e-6)
-                desvio = min(1.0, abs(valor - centro) / (4.0 * escala))
+                desvio = min(1.0, abs(valor - centro) / (3.3 * escala))
+                if nome in criticos:
+                    desvio = min(1.0, desvio * 1.25 + 0.06)
                 motivos.append(f"{nome} fora do perfil ({valor:.3f}; ref {minimo:.3f}-{maximo:.3f}).")
             soma += desvio * peso
         return float(soma / total) if total else 0.0, motivos
@@ -184,13 +194,21 @@ class OpenCVVisionInspector(InspetorVisao):
 
     def _gerar_mascaras(self, gray: np.ndarray) -> list[_MascaraCandidata]:
         _, otsu = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        _, tri = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_TRIANGLE)
         adapt = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 41, 2)
-        metodos = [("otsu", otsu), ("otsu_inv", cv2.bitwise_not(otsu)), ("adapt", adapt), ("adapt_inv", cv2.bitwise_not(adapt))]
+        adapt_m = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 35, 3)
+        metodos = [
+            ("otsu", otsu), ("otsu_inv", cv2.bitwise_not(otsu)),
+            ("triangle", tri), ("triangle_inv", cv2.bitwise_not(tri)),
+            ("adapt_gauss", adapt), ("adapt_gauss_inv", cv2.bitwise_not(adapt)),
+            ("adapt_mean", adapt_m), ("adapt_mean_inv", cv2.bitwise_not(adapt_m)),
+        ]
         kernel = np.ones((3, 3), np.uint8)
         out = []
         for nome, mascara in metodos:
             m = cv2.morphologyEx(mascara, cv2.MORPH_OPEN, kernel, iterations=1)
             m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kernel, iterations=2)
+            m = cv2.medianBlur(m, 3)
             nota = self._pontuar_mascara(m)
             if nota > 0:
                 out.append(_MascaraCandidata(nome, m, nota))
@@ -213,7 +231,10 @@ class OpenCVVisionInspector(InspetorVisao):
             for i, hi in enumerate(hierarquia[0]):
                 if int(hi[3]) == idx and cv2.contourArea(contornos[i]) > area * 0.008:
                     furos += 1
-        return max(0.0, (1.0 - min(1.0, abs(taxa - 0.22) / 0.35)) + (0.28 if furos else -0.10) + min(1.0, circ) * 0.22)
+        x, y, ww, hh = cv2.boundingRect(contornos[idx])
+        aspect = ww / max(hh, 1)
+        aspect_score = max(0.0, 1.0 - min(1.0, abs(aspect - 1.0) / 0.85)) * 0.16
+        return max(0.0, (1.0 - min(1.0, abs(taxa - 0.22) / 0.35)) + (0.30 if furos else -0.12) + min(1.0, circ) * 0.22 + aspect_score)
 
     def _atributos_da_mascara(self, gray: np.ndarray, mascara: np.ndarray) -> tuple[AtributosGeometricos, list[str]]:
         contornos, hierarquia = cv2.findContours(mascara, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
