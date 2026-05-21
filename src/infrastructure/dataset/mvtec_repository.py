@@ -26,7 +26,19 @@ class MVTecRepository(RepositorioAmostras):
                 tipo = self._mapear_tipo_defeito(nome_base)
                 for img in sorted(pasta.iterdir()):
                     if img.suffix.lower() not in self.extensoes: continue
-                    amostras.append(AmostraPeca(f"{subset}_{nome}_{img.stem}", img, classe, tipo, f"{subset}/{nome}", None, 0.18 if classe==ClasseReal.CONFORME else 0.55, "real_mvtec"))
+                    amostras.append(
+                        AmostraPeca(
+                            f"{subset}_{nome}_{img.stem}",
+                            img,
+                            classe,
+                            tipo,
+                            f"{subset}/{nome}",
+                            None,
+                            0.18 if classe == ClasseReal.CONFORME else 0.55,
+                            "real_mvtec",
+                            {},
+                        )
+                    )
         amostras = sorted(amostras, key=lambda a:(a.origem,a.id_peca))
         return amostras[:limite] if limite else amostras
 
@@ -38,11 +50,36 @@ class MVTecRepository(RepositorioAmostras):
                 if not img.is_absolute(): img = manifest.parent / img
                 classe = ClasseReal.CONFORME if row.get('classe_esperada') == 'conforme' else ClasseReal.NAO_CONFORME
                 massa = row.get('massa_simulada_g')
-                out.append(AmostraPeca(
-                    row.get('id_peca') or img.stem, img, classe, self._mapear_tipo_defeito(row.get('tipo_defeito','')),
-                    row.get('origem','manifest'), float(massa) if massa not in (None,'') else None,
-                    float(row.get('dificuldade_visual',0) or 0), row.get('status_catalogo','catalogo')
-                ))
+                metadata = {
+                    k: v
+                    for k, v in row.items()
+                    if k
+                    not in {
+                        "id_peca",
+                        "caminho_imagem",
+                        "classe_esperada",
+                        "tipo_defeito",
+                        "origem",
+                        "origem_real",
+                        "massa_simulada_g",
+                        "dificuldade_visual",
+                        "status_catalogo",
+                    }
+                }
+                metadata.setdefault("origem_real", row.get("origem_real") or row.get("origem", "manifest"))
+                out.append(
+                    AmostraPeca(
+                        row.get("id_peca") or img.stem,
+                        img,
+                        classe,
+                        self._mapear_tipo_defeito(row.get("tipo_defeito", "")),
+                        row.get("origem_real") or row.get("origem", "manifest"),
+                        float(massa) if massa not in (None, "") else None,
+                        float(row.get("dificuldade_visual", 0) or 0),
+                        row.get("status_catalogo", "catalogo"),
+                        metadata,
+                    )
+                )
         return out[:limite] if limite else out
 
     @staticmethod

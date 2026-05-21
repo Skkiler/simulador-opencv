@@ -42,6 +42,8 @@ PESOS = {
     "score_textura": 1.35,
     "linearidade_riscos": 1.55,
     "razao_contorno_hull": 0.95,
+    "escurecimento_local": 1.80,
+    "cauda_escura": 1.70,
     "quantidade_furos": 1.65,
 }
 
@@ -80,7 +82,7 @@ class OpenCVVisionInspector(InspetorVisao):
             desvio = max(1.4826 * mad, float(np.std(valores)), abs(centro) * self.margem_relativa, 1e-6)
             if chave == "quantidade_furos":
                 limites[chave] = (1.0, max(1.0, float(np.max(valores)) + 0.1))
-            elif chave in {"densidade_bordas", "contraste_local", "deformacao_contorno", "score_textura", "assimetria_horizontal", "linearidade_riscos"}:
+            elif chave in {"densidade_bordas", "contraste_local", "deformacao_contorno", "score_textura", "assimetria_horizontal", "linearidade_riscos", "escurecimento_local", "cauda_escura"}:
                 # Defeitos superficiais aparecem como aumento desses sinais. A faixa inferior
                 # é permissiva; a superior é mais técnica para detectar risco/mancha/deformação.
                 limites[chave] = (max(0.0, centro - 2.8 * desvio), centro + 1.85 * desvio)
@@ -128,13 +130,42 @@ class OpenCVVisionInspector(InspetorVisao):
         attrs, _mask, observacoes, metodo = self._extrair_atributos(amostra.caminho_imagem)
         dt = time.perf_counter() - t0
         if attrs.area_externa <= 0:
-            return ResultadoVisao(False, False, False, False, 1.0, 0.0, attrs, ["Peça não detectada.", *observacoes], metodo, round(dt, 5))
-        score, motivos = self._calcular_score(attrs)
+            return ResultadoVisao(
+                peca_detectada=False,
+                furo_detectado=False,
+                geometria_ok=False,
+                integridade_ok=False,
+                score_anomalia=1.0,
+                score_confianca=0.0,
+                atributos=attrs,
+                observacoes=["Falha de segmentação: peça não detectada.", *observacoes],
+                metodo_segmentacao=metodo,
+                tempo_processamento_s=round(dt, 5),
+                falha_segmentacao=True,
+                motivos_reprovacao=["falha_segmentacao"],
+            )
+        score, motivos_texto, atributos_fora = self._calcular_score(attrs)
         furo_ok = attrs.quantidade_furos >= 1 and attrs.razao_area_vazada > 0.025
         geometria_ok = furo_ok and score <= self.perfil.limiar_score_anomalia
         integridade_ok = score <= self.perfil.limiar_score_anomalia
+        motivos_categoria: list[str] = []
         if not furo_ok:
-            motivos.insert(0, "Furo central não detectado ou área vazada insuficiente.")
+            motivos_categoria.append("furo")
+        if any(a in atributos_fora for a in {"circularidade", "proporcao_caixa", "solidez", "extensao"}):
+            motivos_categoria.append("geometria")
+        if any(a in atributos_fora for a in {"deformacao_contorno", "razao_contorno_hull", "assimetria_horizontal"}):
+            motivos_categoria.append("deformacao")
+            motivos_categoria.append("contorno")
+        if any(a in atributos_fora for a in {"score_textura", "densidade_bordas", "contraste_local", "linearidade_riscos", "escurecimento_local", "cauda_escura"}):
+            motivos_categoria.append("textura")
+        if score > self.perfil.limiar_score_anomalia:
+            motivos_categoria.append("score_global")
+        motivos_categoria = list(dict.fromkeys(motivos_categoria))
+
+        observacoes_out = list(observacoes)
+        if not furo_ok:
+            observacoes_out.append("Furo central não detectado ou área vazada insuficiente.")
+        observacoes_out.extend(motivos_texto[:5])
         return ResultadoVisao(
             peca_detectada=True,
             furo_detectado=furo_ok,
@@ -143,18 +174,42 @@ class OpenCVVisionInspector(InspetorVisao):
             score_anomalia=round(score, 5),
             score_confianca=round(max(0.0, min(1.0, 1.0 - score)), 5),
             atributos=attrs,
-            observacoes=observacoes + motivos[:5],
+            observacoes=observacoes_out,
             metodo_segmentacao=metodo,
             tempo_processamento_s=round(dt, 5),
+            falha_segmentacao=False,
+            motivos_reprovacao=motivos_categoria,
         )
 
-    def _calcular_score(self, attrs: AtributosGeometricos) -> tuple[float, list[str]]:
+    def _calcular_score(self, attrs: AtributosGeometricos) -> tuple[float, list[str], list[str]]:
+        """Calcula score global sem diluir defeitos críticos.
+
+        A versão anterior fazia basicamente uma média ponderada. Isso tende a
+        esconder riscos/manchas pequenos, porque dezenas de atributos geométricos
+        normais reduzem o impacto de poucos atributos superficiais anormais. A
+        nova regra mantém a média ponderada, mas também calcula máximos por
+        família de inspeção: furo, geometria, contorno e textura. O score final é
+        o maior entre a média e os scores familiares escalados. Assim, um defeito
+        local relevante pode reprovar a peça mesmo quando a geometria global está
+        correta.
+        """
         if not self.perfil.limites:
-            return 0.0, ["Perfil não calibrado."]
+            return 0.0, ["Perfil não calibrado."], []
+
+        familias = {
+            "furo": {"quantidade_furos", "razao_area_vazada"},
+            "geometria": {"area_externa", "largura_px", "altura_px", "diametro_equivalente_px", "proporcao_caixa", "circularidade"},
+            "contorno": {"solidez", "extensao", "deformacao_contorno", "razao_contorno_hull", "assimetria_horizontal"},
+            "textura": {"densidade_bordas", "contraste_local", "score_textura", "linearidade_riscos", "desvio_intensidade", "escurecimento_local", "cauda_escura"},
+        }
+        criticos = set().union(*familias.values())
+        familia_scores = {nome: 0.0 for nome in familias}
+
         soma = 0.0
         total = 0.0
-        criticos = {"deformacao_contorno", "densidade_bordas", "score_textura", "linearidade_riscos", "solidez", "razao_area_vazada", "quantidade_furos"}
         motivos: list[str] = []
+        atributos_fora: list[str] = []
+
         for nome, valor in attrs.como_dict().items():
             if nome not in self.perfil.limites:
                 continue
@@ -163,20 +218,45 @@ class OpenCVVisionInspector(InspetorVisao):
             total += peso
             centro = self.perfil.media_atributos.get(nome, (minimo + maximo) / 2)
             escala = max(self.perfil.desvios_atributos.get(nome, abs(maximo - minimo) / 4), 1e-6)
-            if minimo <= valor <= maximo:
-                # Para sinais críticos de superfície, ficar muito perto do limite superior
-                # já conta como leve alerta, pois defeitos sutis podem não ultrapassar a faixa.
-                if nome in criticos and maximo > centro and valor > centro:
-                    desvio = min(0.22, max(0.0, (valor - centro) / max(maximo - centro, 1e-6)) * 0.16)
-                else:
-                    desvio = 0.0
-            else:
-                desvio = min(1.0, abs(valor - centro) / (3.3 * escala))
+            desvio = 0.0
+            fora = not (minimo <= valor <= maximo)
+
+            if fora:
+                desvio = min(1.0, abs(valor - centro) / (2.65 * escala))
                 if nome in criticos:
-                    desvio = min(1.0, desvio * 1.25 + 0.06)
+                    desvio = min(1.0, desvio * 1.35 + 0.08)
                 motivos.append(f"{nome} fora do perfil ({valor:.3f}; ref {minimo:.3f}-{maximo:.3f}).")
+                atributos_fora.append(nome)
+            else:
+                # Dentro da faixa calibrada a peça deve permanecer normal. A versão
+                # anterior adicionava um alerta fraco quando atributos de textura
+                # se aproximavam do limite superior; isso elevava o score de peças
+                # boas e causava falsas rejeições. Defeitos sutis agora são tratados
+                # por atributos dedicados de escurecimento/cauda escura, fora da
+                # faixa, em vez de penalizar aproximações normais.
+                desvio = 0.0
+
+            for familia, membros in familias.items():
+                if nome in membros:
+                    familia_scores[familia] = max(familia_scores[familia], desvio)
+                    break
             soma += desvio * peso
-        return float(soma / total) if total else 0.0, motivos
+
+        media = float(soma / total) if total else 0.0
+        # Pesos familiares: textura/contorno não podem desaparecer na média.
+        familiar = max(
+            familia_scores["furo"] * 0.92,
+            familia_scores["geometria"] * 0.78,
+            familia_scores["contorno"] * 0.86,
+            familia_scores["textura"] * 0.90,
+        )
+        score = max(media, familiar)
+
+        # Adiciona motivo por família quando a família isolada já passa do limiar.
+        for familia, value in familia_scores.items():
+            if value >= max(0.045, self.perfil.limiar_score_anomalia * 0.82):
+                motivos.append(f"sinal_{familia}_elevado ({value:.3f}).")
+        return min(1.0, score), list(dict.fromkeys(motivos)), list(dict.fromkeys(atributos_fora))
 
     def _extrair_atributos(self, caminho_imagem: Path) -> tuple[AtributosGeometricos, np.ndarray | None, list[str], str]:
         img = cv2.imread(str(caminho_imagem))
@@ -189,7 +269,7 @@ class OpenCVVisionInspector(InspetorVisao):
         if not candidatos:
             return AtributosGeometricos(), None, ["Nenhuma máscara válida."], "sem_mascara"
         melhor = max(candidatos, key=lambda c: c.nota)
-        attrs, obs = self._atributos_da_mascara(gray_eq, melhor.mascara)
+        attrs, obs = self._atributos_da_mascara(gray_eq, melhor.mascara, gray)
         return attrs, melhor.mascara, obs, melhor.metodo
 
     def _gerar_mascaras(self, gray: np.ndarray) -> list[_MascaraCandidata]:
@@ -236,7 +316,7 @@ class OpenCVVisionInspector(InspetorVisao):
         aspect_score = max(0.0, 1.0 - min(1.0, abs(aspect - 1.0) / 0.85)) * 0.16
         return max(0.0, (1.0 - min(1.0, abs(taxa - 0.22) / 0.35)) + (0.30 if furos else -0.12) + min(1.0, circ) * 0.22 + aspect_score)
 
-    def _atributos_da_mascara(self, gray: np.ndarray, mascara: np.ndarray) -> tuple[AtributosGeometricos, list[str]]:
+    def _atributos_da_mascara(self, gray: np.ndarray, mascara: np.ndarray, gray_raw: np.ndarray | None = None) -> tuple[AtributosGeometricos, list[str]]:
         contornos, hierarquia = cv2.findContours(mascara, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
         if not contornos:
             return AtributosGeometricos(), ["Nenhum contorno encontrado."]
@@ -295,7 +375,30 @@ class OpenCVVisionInspector(InspetorVisao):
         residual_material = residual[mask_rec > 0]
         residual_p95 = float(np.percentile(residual_material, 95)) if residual_material.size else 0.0
         residual_ratio = float(np.mean(residual_material > max(10.0, residual_p95 * 0.55))) if residual_material.size else 0.0
-        textura = float(dens_bordas * 2.0 + contraste / 255.0 + desvio_int / 255.0 + residual_p95 / 170.0 + residual_ratio * 0.45)
+
+        # Defeitos superficiais reais/sintéticos aparecem muitas vezes como sulcos
+        # ou manchas escuras no material. A métrica usa a imagem crua, não apenas
+        # CLAHE, para evitar que a equalização esconda esses contrastes locais.
+        gray_base = gray_raw if gray_raw is not None else gray
+        recorte_raw = gray_base[y:y+h, x:x+w]
+        kernel_bh = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (13, 13))
+        blackhat = cv2.morphologyEx(recorte_raw, cv2.MORPH_BLACKHAT, kernel_bh)
+        black_material = blackhat[mask_rec > 0]
+        escurecimento_local = float(np.percentile(black_material, 95)) if black_material.size else 0.0
+        cauda_escura = 0.0
+        if pixels.size:
+            raw_pixels = recorte_raw[mask_rec > 0]
+            lim_escuro = float(np.percentile(raw_pixels, 12) - 4.0)
+            cauda_escura = float(np.mean(raw_pixels < lim_escuro))
+        textura = float(
+            dens_bordas * 2.0
+            + contraste / 255.0
+            + desvio_int / 255.0
+            + residual_p95 / 170.0
+            + residual_ratio * 0.45
+            + escurecimento_local / 180.0
+            + cauda_escura * 0.70
+        )
         return AtributosGeometricos(
             area_externa=area, area_interna=area_interna, razao_area_vazada=float(area_interna/max(area,1e-6)),
             perimetro=per, circularidade=circularidade, proporcao_caixa=float(w/max(h,1)), centroide_x=cx, centroide_y=cy,
@@ -303,4 +406,5 @@ class OpenCVVisionInspector(InspetorVisao):
             quantidade_furos=furos, area_bbox=float(w*h), largura_px=float(w), altura_px=float(h), diametro_equivalente_px=float(math.sqrt(4*area/math.pi)),
             solidez=solidez, extensao=extensao, deformacao_contorno=deform, densidade_bordas=dens_bordas,
             contraste_local=contraste, assimetria_horizontal=assim, score_textura=textura, linearidade_riscos=linearidade, razao_contorno_hull=razao_hull,
+            escurecimento_local=escurecimento_local, cauda_escura=cauda_escura,
         ), []

@@ -109,10 +109,19 @@ class MVTecDatasetPreprocessor:
             classe_final = classe
             tipo_final = tipo
             status = "real_mvtec"
+            transformacao = "nenhuma"
+            severidade = 0.0
+            afeta_geometria = "nao"
+            afeta_textura = "nao"
+            afeta_iluminacao = "nao"
+            uso = "teste" if classe == "nao_conforme" else "calibracao"
             dif = 0.16 if classe == "conforme" else 0.58
             if variantes_por_real > 0 or self.rng.random() < 0.55:
                 out = self._variar_imagem_realista(out, tipo, "medio")
                 status = "real_variada"
+                transformacao = "perspectiva+iluminacao+foco"
+                severidade = float(self.rng.uniform(0.10, 0.38))
+                afeta_iluminacao = "sim"
             if classe == "conforme" and self.rng.random() < taxa_defeito_sintetico:
                 tipo_final = str(self.rng.choice([
                     "risco", "risco_curvo", "arranho_fino", "deformacao",
@@ -122,7 +131,12 @@ class MVTecDatasetPreprocessor:
                 out = self._aplicar_defeito_sintetico(out, tipo_final, "medio")
                 classe_final = "nao_conforme"
                 status = "sintetica_defeito_material"
-                dif = float(self.rng.uniform(0.48, 0.85))
+                transformacao = tipo_final
+                severidade = float(self.rng.uniform(0.48, 0.85))
+                afeta_textura = "sim"
+                afeta_geometria = "sim" if tipo_final in {"deformacao", "micro_entalhe", "desgaste_borda", "sulco_borda"} else "nao"
+                uso = "teste_estresse"
+                dif = severidade
             nome = f"peca_{len(rows)+1:04d}_{classe_final}_{tipo_final}.png"
             rel = Path("imagens") / nome
             cv2.imwrite(str(destino / rel), out)
@@ -130,11 +144,20 @@ class MVTecDatasetPreprocessor:
             rows.append({
                 "id_peca": f"P{len(rows)+1:04d}",
                 "caminho_imagem": str(rel).replace("\\", "/"),
+                "origem_real": str(origem).replace("\\", "/"),
                 "classe_esperada": classe_final,
                 "tipo_defeito": tipo_final,
                 "massa_simulada_g": f"{massa:.3f}",
                 "dificuldade_visual": f"{dif:.3f}",
                 "status_catalogo": status,
+                "transformacao_aplicada": transformacao,
+                "severidade_sintetica": f"{severidade:.3f}",
+                "afeta_geometria": afeta_geometria,
+                "afeta_textura": afeta_textura,
+                "afeta_iluminacao": afeta_iluminacao,
+                "uso_metodologico": uso,
+                "seed": str(int(self.rng.integers(0, 2_000_000_000))),
+                "observacao_proveniencia": status,
                 "origem": str(origem).replace("\\", "/"),
             })
         with (destino / "manifest.csv").open("w", newline="", encoding="utf-8") as f:

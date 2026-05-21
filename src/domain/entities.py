@@ -27,6 +27,7 @@ class AmostraPeca:
     massa_simulada_g: Optional[float] = None
     dificuldade_visual: float = 0.0
     status_catalogo: str = "catalogo"
+    metadata: Dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -43,6 +44,8 @@ class ResultadoVisao:
     observacoes: List[str] = field(default_factory=list)
     metodo_segmentacao: str = "indefinido"
     tempo_processamento_s: float = 0.0
+    falha_segmentacao: bool = False
+    motivos_reprovacao: List[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -68,6 +71,11 @@ class ResultadoInspecaoAutomatizada:
     aprovado: bool
     etapas_tempos_s: Dict[str, float] = field(default_factory=dict)
     eventos: List[str] = field(default_factory=list)
+    decisao_fisica: str = "indefinida"
+    decisao_visual: str = "indefinida"
+    decisao_logica: str = "indefinida"
+    motivo_reprovacao: str = ""
+    tags_relevantes: Dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -86,6 +94,8 @@ class ResultadoInspecaoHumana:
     duvida: float
     observacoes: List[str] = field(default_factory=list)
     dificuldade_percebida: float = 0.0
+    motivo_erro: str = ""
+    aprendizado: float = 0.0
 
 
 @dataclass(slots=True)
@@ -104,6 +114,10 @@ class LinhaResultadoComparativo:
     score_confianca_maquina: float
     maquina_acertou: bool
     humanos_acertaram_media: bool
+    motivo_reprovacao_maquina: str = ""
+    decisao_fisica: str = ""
+    decisao_visual: str = ""
+    decisao_logica: str = ""
 
 
 @dataclass(slots=True)
@@ -121,3 +135,8 @@ class SumarioDesempenho:
     tempo_medio_s: float
     produtividade_pecas_h: float
     matriz_confusao: Dict[str, int] = field(default_factory=dict)
+    tempo_mediana_s: float = 0.0
+    tempo_p95_s: float = 0.0
+    tempo_p99_s: float = 0.0
+    pecas_min: float = 0.0
+    custo_erro: float = 0.0

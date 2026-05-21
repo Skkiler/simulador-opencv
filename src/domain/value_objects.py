@@ -30,6 +30,8 @@ class AtributosGeometricos:
     score_textura: float = 0.0
     linearidade_riscos: float = 0.0
     razao_contorno_hull: float = 0.0
+    escurecimento_local: float = 0.0
+    cauda_escura: float = 0.0
 
     def como_dict(self) -> Dict[str, float]:
         return {
@@ -57,6 +59,8 @@ class AtributosGeometricos:
             "score_textura": self.score_textura,
             "linearidade_riscos": self.linearidade_riscos,
             "razao_contorno_hull": self.razao_contorno_hull,
+            "escurecimento_local": self.escurecimento_local,
+            "cauda_escura": self.cauda_escura,
         }
 
 
@@ -133,5 +137,6 @@ class ConfiguracaoSimulacao:
     tolerancia_tamanho_relativa: float = 0.12
     tolerancia_deformacao: float = 0.18
     fator_tempo: float = 1.0
+    perfil_visual_path: str = ""
     massa: ConfiguracaoMassa = field(default_factory=ConfiguracaoMassa)
     tempos_maquina: ConfiguracaoTemposMaquina = field(default_factory=ConfiguracaoTemposMaquina)

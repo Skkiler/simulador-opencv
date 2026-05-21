@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Tuple
+import shutil
 
 import numpy as np
 
@@ -36,16 +37,42 @@ def _desenhar_porca_base(tamanho: int = 256, angulo: float = 0.0) -> np.ndarray:
 
 
 def _aplicar_defeito(img: np.ndarray, tipo: str, rng: np.random.Generator) -> np.ndarray:
-    """Aplica defeitos visuais simples: risco, mancha ou deformação."""
+    """Aplica defeitos visuais simples restritos ao material da peça."""
     out = img.copy()
     h, w = out.shape[:2]
+    gray = cv2.cvtColor(out, cv2.COLOR_BGR2GRAY)
+    _, mask = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    if np.mean(mask > 0) > 0.55:
+        mask = cv2.bitwise_not(mask)
+    # Exclui o furo central aproximado para não desenhar defeito no vazio.
+    cv2.circle(mask, (w // 2, h // 2), int(min(h, w) * 0.16), 0, -1)
+    ys, xs = np.where(mask > 0)
+    if ys.size == 0:
+        return out
+
+    def ponto_material() -> Tuple[int, int]:
+        i = int(rng.integers(0, ys.size))
+        return int(xs[i]), int(ys[i])
+
     if tipo == "risco":
-        x1, y1 = rng.integers(55, 100), rng.integers(55, 150)
-        x2, y2 = rng.integers(145, 210), rng.integers(100, 200)
-        cv2.line(out, (int(x1), int(y1)), (int(x2), int(y2)), (245, 245, 245), 4)
+        x1, y1 = ponto_material()
+        x2, y2 = ponto_material()
+        scratch = np.zeros((h, w), dtype=np.uint8)
+        cv2.line(scratch, (x1, y1), (x2, y2), 255, 2, cv2.LINE_AA)
+        scratch = cv2.bitwise_and(scratch, mask)
+        rim = cv2.subtract(cv2.dilate(scratch, np.ones((3, 3), np.uint8), iterations=1), scratch)
+        out = np.clip(out.astype(np.float32) - scratch[:, :, None] / 255.0 * 24.0 + rim[:, :, None] / 255.0 * 7.0, 0, 255).astype(np.uint8)
     elif tipo == "mancha":
-        cx, cy = rng.integers(70, 190), rng.integers(70, 190)
-        cv2.circle(out, (int(cx), int(cy)), int(rng.integers(10, 22)), (65, 65, 62), -1)
+        cx, cy = ponto_material()
+        stain = np.zeros((h, w), dtype=np.uint8)
+        cv2.circle(stain, (cx, cy), int(rng.integers(8, 20)), 255, -1, cv2.LINE_AA)
+        stain = cv2.GaussianBlur(cv2.bitwise_and(stain, mask), (9, 9), 0)
+        noise = rng.normal(0, 1.6, (h, w)).astype(np.float32)
+        base = out.astype(np.float32)
+        alpha = stain[:, :, None] / 255.0
+        base -= alpha * 18.0
+        base += alpha * noise[:, :, None]
+        out = np.clip(base, 0, 255).astype(np.uint8)
     elif tipo == "deformacao":
         pts = np.array([[w//2+55, h//2-20], [w//2+90, h//2], [w//2+55, h//2+22]], np.int32)
         cv2.fillPoly(out, [pts], (22, 25, 28))
@@ -61,6 +88,10 @@ def gerar_base_demo(destino: Path, total_boas: int = 20, total_defeitos: int = 1
 
     rng = np.random.default_rng(semente)
     base = destino / "metal_nut"
+    # A base demo deve ser reprodutível. Sem limpeza, imagens antigas/augmentadas
+    # ficam misturadas ao novo conjunto e contaminam treinamento/ensaio.
+    if base.exists():
+        shutil.rmtree(base)
     pastas = [base / "train" / "good", base / "test" / "good", base / "test" / "risco", base / "test" / "mancha", base / "test" / "deformacao"]
     for pasta in pastas:
         pasta.mkdir(parents=True, exist_ok=True)

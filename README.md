@@ -1,352 +1,237 @@
-# Simulador Industrial A3 — Qt + OpenCV Real
-
-Projeto acadêmico de simulação de uma célula industrial de inspeção de peças em esteira. O sistema compara uma automação baseada em visão computacional OpenCV com uma bancada humana parametrizada, usando a mesma fila de peças, a mesma sequência de imagens e os mesmos critérios de classe esperada.
-
-A proposta é servir como material de relatório técnico e apresentação prática para um trabalho de faculdade: a interface mostra o fluxo físico da célula, o modo Ladder mostra sinais lógicos de controle, e os relatórios exportados registram os resultados quantitativos.
+# Simulador A3 de Inspeção Industrial (Qt + OpenCV + CLP/Ladder)
 
 ## Sumário
+1. Objetivo estudantil
+2. Escopo
+3. Arquitetura
+4. Fluxo da célula automatizada
+5. Lógica CLP/Ladder
+6. OpenCV clássico: segmentação, calibração, validação e teste
+7. Dataset e proveniência
+8. Modelo humano
+9. Interface Qt
+10. Instalação
+11. Uso rápido
+12. Treinamento rápido
+13. Simulação visual
+14. Ensaio em lote
+15. Métricas
+16. Gerar executável
+17. Estrutura de pastas
+18. Limitações e trabalhos futuros
+19. Troubleshooting
 
-1. [Objetivo do projeto](#1-objetivo-do-projeto)
-2. [Visão geral da célula simulada](#2-visão-geral-da-célula-simulada)
-3. [Arquitetura do software](#3-arquitetura-do-software)
-4. [Instalação](#4-instalação)
-5. [Uso rápido](#5-uso-rápido)
-6. [Uso com fonte real MVTec AD](#6-uso-com-fonte-real-mvtec-ad)
-7. [Catálogo de simulação e geração de imagens](#7-catálogo-de-simulação-e-geração-de-imagens)
-8. [Treinamento e calibração do OpenCV](#8-treinamento-e-calibração-do-opencv)
-9. [Modelo humano](#9-modelo-humano)
-10. [Interface Qt e modo Ladder](#10-interface-qt-e-modo-ladder)
-11. [Métricas e relatórios](#11-métricas-e-relatórios)
-12. [Limitações técnicas](#12-limitações-técnicas)
-13. [Estrutura de pastas](#13-estrutura-de-pastas)
-14. [Comandos úteis](#14-comandos-úteis)
+## 1) Objetivo estudantil
+Este projeto implementa uma célula virtual para comparar inspeção automatizada (massa + OpenCV + lógica CLP) com inspeção humana modelada. O foco é didático-técnico para relatório/seminário de automação industrial e visão computacional.
 
-## 1. Objetivo do projeto
+## 2) Escopo
+- Simulação de esteira com pipeline (entrada, pesagem, câmera/OpenCV, decisão, saída).
+- Modelo humano com variabilidade realista (fadiga, dúvida, distração, recuperação, aprendizado).
+- CLP/Ladder virtual com tags rastreáveis.
+- Ensaio em lote sem UI para gerar métricas e artefatos de relatório.
 
-O objetivo é simular uma inspeção industrial plausível, sem afirmar que o ambiente virtual substitui uma bancada física real. A célula automatizada inspeciona peças metálicas perfuradas, como a categoria `metal_nut`, avaliando massa, forma, furo, textura, risco, deformação e decisão final.
-
-A comparação central é entre dois fluxos:
-
-```text
-automação = esteira + pesagem simulada + fotografia + OpenCV real + decisão lógica
-humanos   = esteira + posto humano livre + análise visual/metrológica simulada + decisão humana
-```
-
-A regra final da máquina é deliberadamente explícita:
-
-```text
-aprovada = massa_ok AND geometria_ok AND integridade_ok
-```
-
-Essa estrutura facilita explicar o sistema no relatório, pois cada erro pode ser rastreado: massa fora da faixa, falha geométrica, furo não detectado, textura anômala, deformação ou decisão humana incorreta.
-
-## 2. Visão geral da célula simulada
-
-A automação possui até três linhas paralelas. Cada linha trabalha em pipeline: uma peça pode estar na pesagem enquanto outra está em fotografia/OpenCV e outra já segue para decisão. O envio de peças usa cadência fixa; quando há gargalo, as peças acumulam em fila, em vez de a simulação acelerar artificialmente.
-
-A bancada humana possui de 1 a 9 operadores. Os operadores recebem peças pela esteira, analisam a peça durante um tempo variável e retornam uma decisão de aprovação ou reprovação. O sistema não representa humanos como incapazes; ele modela fadiga, dúvida, distração e experiência como variáveis moderadas, úteis para demonstrar diferença entre repetibilidade automatizada e inspeção manual.
-
-A interface possui duas visualizações:
-
-```text
-Processo físico: esteiras, peças, operadores, scores e imagens.
-Ladder/CLP: contatos e bobinas virtuais de automação e bancada humana.
-```
-
-## 3. Arquitetura do software
-
-O código foi organizado por camadas para manter separação entre domínio, infraestrutura, simulação e apresentação.
-
+## 3) Arquitetura
 ```text
 src/
-├── domain/          Entidades, enumerações e objetos de valor
-├── interfaces/      Contratos abstratos para sensores, inspetores e repositórios
-├── infrastructure/  OpenCV, dataset, massa simulada, métricas e relatórios
-├── simulation/      Célula automatizada, motor de simulação e modelo humano
-├── application/     Fábrica de montagem da simulação
-└── presentation/    CLI e interface Qt industrial
+  domain/
+    entities.py
+    enums.py
+    value_objects.py
+
+  simulation/
+    industrial_line_engine.py
+    plc_controller.py
+    human_operator_model.py
+    automated_cell.py
+    experiment_runner.py
+
+  infrastructure/
+    dataset/
+      mvtec_repository.py
+      mvtec_preprocessor.py
+    vision/
+      opencv_vision_inspector.py
+      vision_calibrator.py
+    metrics/
+      basic_metrics_calculator.py
+      extended_metrics.py
+    reports/
+      csv_report_writer.py
+      markdown_report_writer.py
+      experiment_report_writer.py
+
+  presentation/
+    cli.py
+    qt_industrial_simulator.py
+    game_pygame.py  # compatibilidade
+
+  scripts/
+    build_executavel.py
 ```
+Princípio central: a UI Qt renderiza snapshots do motor (`IndustrialLineEngine`) e não controla lógica industrial.
 
-A interface Qt não contém a lógica de decisão da máquina. Ela apenas renderiza a simulação, chama o motor temporal e mostra os estados do processo. A inspeção visual fica em `OpenCVVisionInspector`, e a decisão final da máquina fica em `AutomatedInspectionCell`.
+## 4) Fluxo da célula automatizada
+Pipeline da máquina:
+```text
+entrada -> pesagem -> aguardando foto -> foto/OpenCV -> decisão -> saída
+```
+A esteira mantém cadência fixa e forma fila em gargalo. Não há teleporte lógico.
 
-## 4. Instalação
+## 5) Lógica CLP/Ladder
+Tags mínimas da automação:
+- `S_ENTRADA`, `S_PESO_POS`, `T_PESAGEM_DN`, `MASSA_OK`, `MASSA_NG`
+- `Q_MOTOR`, `Q_CAMERA_TRIGGER`, `VISION_BUSY`, `VISION_DONE`, `VISION_OK`, `VISION_NG`
+- `Q_REJEITA`, `Q_APROVA`, `FALHA_VISAO`, `PECA_FINALIZADA`
 
-Crie e ative um ambiente virtual:
+Tags mínimas da bancada humana:
+- `H_FILA_HUMANA`, `H_POSTO_LIVRE`, `H_POSTO_OCUPADO`, `H_PECA_CHEGANDO`, `H_ANALISANDO`
+- `H_DECISAO`, `H_DECISAO_OK`, `H_DECISAO_NG`, `H_FADIGA_ALTA`, `H_PAUSA_RECUPERACAO`
 
+`PlcController` mantém `tags` reais e `visible` com retenção curta (0.25–0.60s) para pulsos rápidos no Ladder.
+
+## 6) OpenCV clássico: segmentação, calibração, validação e teste
+### Segmentação
+- Grayscale + CLAHE + blur.
+- Candidatos de máscara: Otsu (normal/invertido), Triangle (normal/invertido), adaptive (gauss/mean, normal/invertido).
+- Seleção por plausibilidade: área relativa, furo, proporção, circularidade, solidez.
+
+### Atributos
+- Área externa/interna, razão vazada, perímetro, circularidade, bbox, diâmetro equivalente.
+- Solidez, extensão, deformação de contorno, razão contorno/hull.
+- Densidade de bordas, contraste local, textura residual, assimetria, linearidade de riscos.
+
+### Calibração formal
+`VisionCalibrationWorkflow` exporta:
+- `perfil_visual_calibrado.json`
+- `metricas_validacao.json`
+- `metricas_teste.json`
+- `exemplos_falso_positivo.csv`
+- `exemplos_falso_negativo.csv`
+- `resumo_treinamento.md`
+
+## 7) Dataset e proveniência
+Fonte recomendada: MVTec AD (`metal_nut`).
+
+Catálogo de simulação (`manifest.csv`) inclui:
+- `id_peca`, `caminho_imagem`, `origem_real`, `classe_esperada`, `tipo_defeito`
+- `massa_simulada_g`, `dificuldade_visual`, `status_catalogo`
+- `transformacao_aplicada`, `severidade_sintetica`
+- `afeta_geometria`, `afeta_textura`, `afeta_iluminacao`
+- `uso_metodologico`, `seed`, `observacao_proveniencia`
+
+Defeitos sintéticos são aplicados apenas na máscara de material da peça (não no fundo e não no furo central).
+
+## 8) Modelo humano
+Hipótese: operadores são competentes, porém variáveis.
+- Fadiga acumulada por peça/dificuldade.
+- Recuperação em ociosidade com pausas discretas.
+- Dúvida em defeitos sutis aumenta tempo e reduz confiança.
+- Distração baixa probabilidade, maior sob fadiga/repetição.
+- Aprendizado gradual sem perfeição artificial.
+- Motivos de erro: `erro_massa`, `erro_geometrico`, `erro_superficial`, `erro_pressa`, `erro_duvida`, `erro_fadiga`, `erro_conservador`.
+
+## 9) Interface Qt
+- Fullscreen (`F11`), pausa (`Espaço`), troca Ladder/processo (`L`), menu (`R`), velocidade (`+`/`-`), sair (`ESC`).
+- UI desenha snapshots do motor, sem OpenCV pesado em `paintEvent`.
+- Ladder exibe dois CLPs separados: automação/OpenCV e bancada humana.
+
+## 10) Instalação
 ```bash
-python -m venv .venv
-
+python -m venv venv
 # Windows
-.venv\Scripts\activate
-
+venv\Scripts\activate
 # Linux/macOS
-source .venv/bin/activate
-```
+source venv/bin/activate
 
-Instale as dependências:
-
-```bash
 pip install -r requirements.txt
 ```
 
-As dependências principais são:
-
-```text
-opencv-python  processamento de imagens
-numpy          cálculo numérico
-pandas         organização de resultados
-PySide6        interface Qt
-pytest         testes automatizados
+## 11) Uso rápido
+```bash
+python main.py demo --boas 30 --defeitos 30
+python main.py game --dataset data/raw/mvtec/metal_nut --limite 180 --humanos 9 --maquinas 2
 ```
 
-## 5. Uso rápido
+## 12) Treinamento rápido
+```bash
+python main.py treinar-opencv --dataset data/raw/mvtec/metal_nut --saida data/results/treinamento_opencv
+```
 
-Gere uma base demonstrativa local:
+## 13) Simulação visual
+```bash
+python main.py game --dataset data/raw/mvtec/metal_nut --limite 120 --tempo 1
+```
+
+## 14) Ensaio em lote
+```bash
+python main.py ensaio --dataset data/processed/catalogo_simulacao --total 1000 --saida data/results/ensaio_1000
+```
+Artefatos exportados:
+- `configuracao_execucao.json`
+- `manifest_usado.csv`
+- `perfil_visual_calibrado.json`
+- `resultados_peca_a_peca.csv`
+- `metricas_agregadas.json`
+- `matriz_confusao.csv`
+- `relatorio_resultados.md`
+- `resumo_operadores.csv`
+- `resumo_gargalos.csv`
+- `eventos.jsonl`
+
+## 15) Métricas
+- Total, sucesso, falsas aprovações, falsas rejeições.
+- Acurácia, precisão, recall, F1-score, matriz de confusão.
+- Tempo médio, mediana, P95, P99, peças/min, peças/h.
+- Utilização máquina/humanos, ociosidade, WIP médio, tempo médio em fila, gargalo principal.
+- Falha de segmentação, furo não detectado.
+- Score médio de anomalia por classe e acurácia por tipo de defeito.
+- Custo composto: `falsa_aprovacao * peso_critico + falsa_rejeicao * peso_produtivo`.
+
+## 16) Gerar executável
+### PyInstaller
+```bash
+python scripts/build_executavel.py --modo pyinstaller --nome A3_Inspecao_OpenCV
+```
+
+### pyside6-deploy
+```bash
+python scripts/build_executavel.py --modo pyside6-deploy
+```
+
+Observações:
+- Não embutir datasets grandes no executável por padrão.
+- Se `data/raw/mvtec/metal_nut` não existir, o projeto gera base demo para não falhar silenciosamente.
+
+## 17) Estrutura de pastas
+```text
+data/
+  raw/       # MVTec e/ou base demo
+  processed/ # catálogos gerados
+  results/   # saídas de simulações/ensaios
+```
+
+## 18) Limitações e trabalhos futuros
+- Massa é simulada (não vem de sensor físico real).
+- CLP/Ladder é virtual, não integrado a PLC de campo.
+- Modelo humano é hipótese estatística, não calibração com operadores reais.
+- Próximos passos: integração com stream de câmera real e protocolo industrial (OPC UA/Modbus), além de validação com base física rotulada.
+
+## 19) Troubleshooting
+- `ModuleNotFoundError`: reative o `venv` e reinstale dependências.
+- Qt não abre: verifique se `PySide6` está instalado no mesmo ambiente do Python usado.
+- Dataset ausente: rode `python main.py demo` ou `python main.py preparar-mvtec ...`.
+- Ensaio sem peças: valide caminhos e `manifest.csv` do catálogo.
+
+## Atualização: fluxo de calibração e uso explícito do perfil OpenCV
+
+A etapa `treinar-opencv` agora gera um perfil calibrado que pode ser usado explicitamente nos modos `simular`, `ensaio` e `game`. Isso evita que o treinamento fique desconectado da execução real. O fluxo recomendado é:
 
 ```bash
-python main.py demo
+python main.py treinar-opencv --dataset data/raw/mvtec/metal_nut --saida data/results/treinamento_opencv
+python main.py ensaio --dataset data/raw/mvtec/metal_nut --total 500 --perfil data/results/treinamento_opencv/perfil_visual_calibrado.json --saida data/results/ensaio_500
+python main.py game --dataset data/raw/mvtec/metal_nut --perfil data/results/treinamento_opencv/perfil_visual_calibrado.json --limite 500
 ```
 
-Execute uma simulação por terminal:
+O calibrador passou a separar os dados com embaralhamento por semente e divisão estratificada por tipo de defeito. A calibração usa apenas peças conformes; a validação escolhe o limiar por custo, dando peso maior à falsa aprovação; o teste final roda sem retreino. O relatório de treinamento também exporta distribuições de score por classe e por tipo de defeito para facilitar a análise dos erros.
 
-```bash
-python main.py simular --limite 40
-```
-
-Abra a interface visual:
-
-```bash
-python main.py game --limite 120 --humanos 9 --maquinas 3
-```
-
-Para rodar uma simulação maior em tempo acelerado:
-
-```bash
-python main.py game --limite 500 --humanos 9 --maquinas 3 --tempo 2.0
-```
-
-Controles da interface:
-
-```text
-F11       alterna tela cheia
-ESPAÇO    pausa/continua
-L         alterna entre processo físico e Ladder
-R         retorna ao menu
-ESC       sai ou retorna ao menu
-```
-
-## 6. Uso com fonte real MVTec AD
-
-O projeto não redistribui o dataset MVTec AD. Para usar imagens reais, baixe a categoria `metal_nut` pela fonte oficial e prepare a pasta local:
-
-```bash
-python main.py fonte-real
-python main.py preparar-mvtec --origem CAMINHO_DO_DATASET --destino data/raw/mvtec --categoria metal_nut
-```
-
-A estrutura esperada é:
-
-```text
-data/raw/mvtec/metal_nut/
-├── train/
-│   └── good/
-└── test/
-    ├── good/
-    ├── bent/
-    ├── color/
-    ├── flip/
-    ├── scratch/
-    └── ...
-```
-
-## 7. Catálogo de simulação e geração de imagens
-
-O catálogo é a fila oficial usada na simulação. Ele contém imagens, classe esperada, tipo de defeito, massa simulada, dificuldade visual, status e origem.
-
-Crie um catálogo novo:
-
-```bash
-python main.py preparar-catalogo --dataset data/raw/mvtec/metal_nut --destino data/processed/catalogo_simulacao --total 120 --taxa-defeito 0.28
-```
-
-Regere o catálogo limpando o anterior:
-
-```bash
-python main.py regenerar-catalogo --dataset data/raw/mvtec/metal_nut --destino data/processed/catalogo_simulacao --total 500 --taxa-defeito 0.28
-```
-
-Limpe imagens geradas:
-
-```bash
-python main.py limpar-gerados --dataset data/raw/mvtec/metal_nut --catalogo data/processed/catalogo_simulacao
-```
-
-A geração sintética utiliza máscara da região material da peça. O objetivo é evitar defeitos artificiais no fundo ou no furo central da porca. Os riscos são desenhados como sulcos escuros com bordas claras discretas; manchas e opacidade alteram textura/contraste; deformações produzem sombra local e alteração de contorno visual.
-
-## 8. Treinamento e calibração do OpenCV
-
-O OpenCV é calibrado com peças conformes. A calibração extrai atributos de referência e cria limites robustos usando mediana, desvio absoluto mediano e desvio padrão. Durante a inspeção, cada nova imagem é processada de fato no estágio de câmera da simulação.
-
-O pipeline visual executa:
-
-```text
-1. leitura da imagem
-2. conversão para grayscale
-3. equalização local por CLAHE
-4. segmentações candidatas: Otsu, Triangle e thresholds adaptativos
-5. limpeza morfológica com abertura/fechamento
-6. seleção da melhor máscara
-7. contornos, furo, casco convexo e bounding box
-8. extração de área, perímetro, circularidade, solidez, extensão e deformação
-9. análise superficial sem o furo central
-10. score final ponderado e decisão visual
-```
-
-Atributos mais relevantes:
-
-```text
-area_externa              tamanho aparente da peça
-razao_area_vazada         proporção do furo central
-circularidade             regularidade do contorno
-solidez                   razão entre área do contorno e casco convexo
-extensao                  ocupação do bounding box
-largura_px / altura_px    dimensão metrológica aproximada
-deformacao_contorno       deformação global calculada por forma e hull
-densidade_bordas          bordas internas no material
-contraste_local           variação local da superfície
-linearidade_riscos        presença provável de riscos lineares
-score_textura             textura residual em grayscale
-```
-
-Fluxo rápido para treinar melhor:
-
-```bash
-python main.py preparar-mvtec --origem CAMINHO_DO_DATASET --destino data/raw/mvtec --categoria metal_nut
-python main.py regenerar-catalogo --dataset data/raw/mvtec/metal_nut --destino data/processed/catalogo_simulacao --total 500
-python main.py simular --dataset data/processed/catalogo_simulacao --limite 500
-```
-
-Depois revise:
-
-```text
-data/results/perfil_visual_calibrado.json
-data/results/resultados_comparativos.csv
-data/results/relatorio_resultados.md
-```
-
-Se a máquina aprovar muitos defeitos, reduza `limiar_score_anomalia` ou aumente o peso de textura/deformação. Se reprovar muitas peças boas, amplie a base conforme de calibração e verifique se imagens defeituosas não entraram no treino.
-
-## 9. Modelo humano
-
-O modelo humano usa operadores capazes e heterogêneos. A decisão humana depende de habilidade visual, habilidade metrológica, resistência ao cansaço, dificuldade do defeito, dúvida, distração breve e fadiga acumulada.
-
-A fadiga cresce por peça processada e pode diminuir quando o operador fica ocioso. A recuperação ocorre em eventos discretos, não continuamente, para representar pausas curtas de atenção. A experiência reduz o acúmulo de fadiga e melhora a sensibilidade a defeitos sutis.
-
-O tempo humano é composto por:
-
-```text
-tempo de massa + tempo geométrico + tempo visual
-```
-
-Esse tempo é multiplicado por dificuldade, fadiga e estado operacional. O operador pode estar focado, em dúvida, distraído ou cansado. A cor do operador na interface indica esse estado.
-
-## 10. Interface Qt e modo Ladder
-
-A interface principal usa Qt/PySide6. O desenho é feito com `QPainter`, e o ciclo temporal usa `QTimer`. Isso permite melhor uso de tela cheia, textos mais nítidos, redimensionamento e visualização vetorial.
-
-O modo processo mostra:
-
-```text
-lado esquerdo   automação OpenCV
-lado direito    bancada humana
-parte superior  imagem atual e scores
-parte central   esteiras e peças em fluxo
-```
-
-O modo Ladder separa os CLPs virtuais:
-
-```text
-CLP AUTOMAÇÃO / OpenCV
-CLP BANCADA HUMANA
-```
-
-Os contatos verdes indicam sinais verdadeiros. Pulsos curtos são mantidos por alguns frames para que sejam visíveis durante a apresentação.
-
-## 11. Métricas e relatórios
-
-A simulação calcula:
-
-```text
-total de peças
-sucessos
-aprovações erradas
-reprovações erradas
-peças/min
-peças/h
-percentual de sucesso
-acurácia
-precisão
-recall
-F1-score
-tempo médio
-```
-
-Saídas principais:
-
-```text
-data/results/resultados_comparativos.csv
-data/results/relatorio_resultados.md
-data/results/perfil_visual_calibrado.json
-```
-
-## 12. Limitações técnicas
-
-A simulação não é uma bancada industrial física. A massa é simulada, a esteira é virtual e os humanos são modelos probabilísticos. O OpenCV, porém, é executado de verdade sobre as imagens, e o comportamento da máquina não é decidido por rótulo oculto. O rótulo é usado para avaliação de acerto, não para a decisão visual.
-
-O projeto é adequado para estudo, demonstração e relatório técnico, mas uma aplicação industrial real exigiria câmera física, iluminação controlada, sincronismo com CLP real, validação metrológica, amostras de produção e análise de segurança.
-
-## 13. Estrutura de pastas
-
-```text
-simulador_inspecao_a3/
-├── data/
-│   ├── raw/                 imagens originais ou demo
-│   ├── processed/           catálogos e imagens geradas
-│   └── results/             CSV, Markdown e perfil calibrado
-├── src/
-│   ├── application/         montagem da simulação
-│   ├── domain/              entidades e configuração
-│   ├── infrastructure/      OpenCV, dataset, massa, relatórios
-│   ├── interfaces/          contratos abstratos
-│   ├── presentation/        CLI e interface Qt
-│   └── simulation/          célula automatizada e humanos
-├── tests/                   testes automatizados
-├── main.py                  ponto de entrada
-└── requirements.txt         dependências
-```
-
-## 14. Comandos úteis
-
-```bash
-# Testes
-python -m pytest -q
-
-# Base demo
-python main.py demo
-
-# Simulação por terminal
-python main.py simular --limite 80
-
-# Interface Qt
-python main.py game --limite 500 --humanos 9 --maquinas 3 --tempo 2.0
-
-# Preparar MVTec real
-python main.py preparar-mvtec --origem CAMINHO_DO_DATASET --destino data/raw/mvtec --categoria metal_nut
-
-# Criar catálogo
-python main.py preparar-catalogo --dataset data/raw/mvtec/metal_nut --destino data/processed/catalogo_simulacao --total 500
-
-# Limpar e regenerar catálogo
-python main.py limpar-gerados --dataset data/raw/mvtec/metal_nut --catalogo data/processed/catalogo_simulacao
-python main.py regenerar-catalogo --dataset data/raw/mvtec/metal_nut --destino data/processed/catalogo_simulacao --total 500
-```
+O cálculo de métricas por operador foi corrigido para comparar cada decisão humana com o gabarito da peça, e não com a decisão humana agregada. Isso impede acurácia inflada quando múltiplos operadores erram da mesma forma.

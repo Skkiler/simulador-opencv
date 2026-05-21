@@ -52,6 +52,10 @@ class SimulationEngine:
             score_confianca_maquina=r_auto.resultado_visao.score_confianca,
             maquina_acertou=self._decisao_correta(amostra.classe_esperada) == r_auto.decisao,
             humanos_acertaram_media=self._decisao_correta(amostra.classe_esperada) == decisao_humana_media,
+            motivo_reprovacao_maquina=r_auto.motivo_reprovacao,
+            decisao_fisica=r_auto.decisao_fisica,
+            decisao_visual=r_auto.decisao_visual,
+            decisao_logica=r_auto.decisao_logica,
         )
 
     @staticmethod

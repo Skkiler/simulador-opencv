@@ -22,6 +22,8 @@ class EstadoInternoHumano:
     fadiga: float = 0.0
     cooldown_recuperacao_s: float = 0.0
     sequencia_duvidas: int = 0
+    aprendizagem: float = 0.0
+    pausas_recuperacao: int = 0
 
 
 class HumanOperatorModel(InspetorHumano):
@@ -42,11 +44,14 @@ class HumanOperatorModel(InspetorHumano):
             perda = self.parametros.taxa_recuperacao_evento * self.rng.uniform(0.70, 1.45) * (0.85 + experiencia * 0.25)
             self.estado.fadiga = max(0.0, self.estado.fadiga - perda)
             self.estado.sequencia_duvidas = max(0, self.estado.sequencia_duvidas - 1)
+            self.estado.pausas_recuperacao += 1
 
     def inspecionar(self, amostra: AmostraPeca) -> ResultadoInspecaoHumana:
         self.estado.pecas_processadas += 1
         dificuldade = self._dificuldade(amostra)
         self._acumular_fadiga(dificuldade)
+        # Aprendizagem conservadora: melhora leitura de padrões repetidos sem eliminar fadiga.
+        self.estado.aprendizagem = min(0.16, self.estado.aprendizagem + 0.0025 * self.parametros.resistencia_cansaco)
         distracao = min(0.38, self.parametros.prob_distracao_base + self.estado.fadiga * 0.075 + dificuldade * 0.018)
         duvida = min(0.52, self.parametros.prob_duvida_base + dificuldade * 0.155 + self.estado.fadiga * 0.090 + self.estado.sequencia_duvidas * 0.012)
         status = self._status(distracao, duvida)
@@ -60,6 +65,7 @@ class HumanOperatorModel(InspetorHumano):
         correta = DecisaoInspecao.APROVADA if amostra.classe_esperada == ClasseReal.CONFORME else DecisaoInspecao.REPROVADA
         errada = DecisaoInspecao.REPROVADA if correta == DecisaoInspecao.APROVADA else DecisaoInspecao.APROVADA
         decisao = correta if acertou else errada
+        motivo_erro = "" if acertou else self._motivo_erro(amostra, status, dificuldade, distracao, duvida)
         tempo = self._tempo(status, dificuldade)
         confianca = max(0.05, min(0.99, prob_acerto - duvida * 0.16 - distracao * 0.10 + self.rng.uniform(-0.02, 0.02)))
         obs = []
@@ -82,6 +88,8 @@ class HumanOperatorModel(InspetorHumano):
             round(duvida, 4),
             obs,
             round(dificuldade, 4),
+            motivo_erro,
+            round(self.estado.aprendizagem, 4),
         )
 
     def _acumular_fadiga(self, dificuldade: float) -> None:
@@ -119,7 +127,24 @@ class HumanOperatorModel(InspetorHumano):
         penalidade = sutileza + carga
         if amostra.classe_esperada == ClasseReal.CONFORME:
             penalidade *= 0.60
-        return max(0.62, min(0.995, habilidade - penalidade))
+        return max(0.62, min(0.995, habilidade + self.estado.aprendizagem - penalidade))
+
+    def _motivo_erro(self, amostra: AmostraPeca, status: StatusHumano, dificuldade: float, distracao: float, duvida: float) -> str:
+        if status == StatusHumano.CANSADO or self.estado.fadiga > 0.72:
+            return "erro_fadiga"
+        if status == StatusHumano.DISTRAIDO or distracao > 0.18:
+            return "erro_pressa"
+        if status == StatusHumano.EM_DUVIDA or duvida > 0.30:
+            return "erro_duvida"
+        if dificuldade > 0.62 and amostra.tipo_defeito != TipoDefeito.NENHUM:
+            return "erro_superficial"
+        if amostra.tipo_defeito in {TipoDefeito.AMASSADO, TipoDefeito.DEFORMACAO}:
+            return "erro_geometrico"
+        if amostra.tipo_defeito == TipoDefeito.CONTAMINACAO:
+            return "erro_massa"
+        if amostra.tipo_defeito == TipoDefeito.NENHUM:
+            return "erro_conservador"
+        return "erro_pressa"
 
     def _tempo(self, status: StatusHumano, dificuldade: float) -> float:
         p = self.parametros

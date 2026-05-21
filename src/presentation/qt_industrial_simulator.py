@@ -17,6 +17,8 @@ from src.domain.entities import AmostraPeca, ResultadoInspecaoAutomatizada, Resu
 from src.domain.enums import ClasseReal, DecisaoInspecao, StatusHumano
 from src.domain.value_objects import ConfiguracaoSimulacao
 from src.infrastructure.dataset.mvtec_preprocessor import MVTecDatasetPreprocessor
+from src.simulation.industrial_line_engine import IndustrialLineEngine, LineOptions
+from src.simulation.plc_controller import PlcTags
 
 try:  # import tardio amigável quando o ambiente ainda não instalou PySide6
     from PySide6.QtCore import Qt, QRect, QRectF, QPointF, QTimer
@@ -183,7 +185,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             maquinas=max(1, min(3, config.quantidade_esteiras_maquina)),
             fator_tempo=float(getattr(config, "fator_tempo", 1.0)),
         )
-        self.state = "menu"  # menu | briefing | processo | ladder | final
+        self.state = "menu"  # menu | briefing | processo | mapa | pipeline | ladder | final
         self.menu_idx = 0
         self.buttons: list[Button] = []
         self.engine = None
@@ -206,6 +208,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         self.plc = PlcSignals()
         self.signal_hold: dict[str, float] = {}
         self.final_lines: list[str] = []
+        self.line_engine: IndustrialLineEngine | None = None
+        self.snapshot = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(FPS_MS)
@@ -215,8 +219,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
     # ------------------------------------------------------------------
     def _tick(self) -> None:
         dt = FPS_MS / 1000.0
-        if self.state in {"processo", "ladder"} and not self.paused:
-            self.update_sim(dt * self.options.fator_tempo)
+        if self.state in {"processo", "mapa", "pipeline", "ladder"} and not self.paused:
+            self.update_sim(dt)
         self.update()
 
     def keyPressEvent(self, event) -> None:  # noqa: N802 - assinatura Qt
@@ -224,12 +228,12 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         if key == Qt.Key_F11:
             self._toggle_fullscreen()
         elif key == Qt.Key_Escape:
-            if self.state in {"processo", "ladder"}:
+            if self.state in {"processo", "mapa", "pipeline", "ladder"}:
                 self.state = "menu"
             else:
                 self.close()
         elif key == Qt.Key_Space:
-            if self.state in {"processo", "ladder"}:
+            if self.state in {"processo", "mapa", "pipeline", "ladder"}:
                 self.paused = not self.paused
             elif self.state == "briefing":
                 self.start()
@@ -242,8 +246,17 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
                 self.state = "menu"
         elif key == Qt.Key_R:
             self.state = "menu"
-        elif key == Qt.Key_L and self.state in {"processo", "ladder"}:
+        elif key == Qt.Key_L and self.state in {"processo", "mapa", "pipeline", "ladder"}:
             self.state = "ladder" if self.state == "processo" else "processo"
+        elif key == Qt.Key_Tab and self.state in {"processo", "mapa", "pipeline", "ladder"}:
+            ordem = ["processo", "mapa", "pipeline", "ladder"]
+            self.state = ordem[(ordem.index(self.state) + 1) % len(ordem)]
+        elif key in (Qt.Key_Plus, Qt.Key_Equal) and self.state in {"processo", "mapa", "pipeline", "ladder"}:
+            if self.line_engine:
+                self.line_engine.speed_up(); self.options.fator_tempo = self.line_engine.options.fator_tempo
+        elif key in (Qt.Key_Minus, Qt.Key_Underscore) and self.state in {"processo", "mapa", "pipeline", "ladder"}:
+            if self.line_engine:
+                self.line_engine.slow_down(); self.options.fator_tempo = self.line_engine.options.fator_tempo
         elif self.state == "menu":
             if key in (Qt.Key_Up, Qt.Key_W):
                 self.menu_idx = (self.menu_idx - 1) % 9
@@ -284,7 +297,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         elif i == 5:
             self.options.intervalo = max(0.35, min(2.5, round(self.options.intervalo + delta * 0.1, 2)))
         elif i == 6:
-            vals = [1.0, 2.0, 4.0]
+            vals = [0.5, 1.0, 2.0, 4.0, 8.0]
             idx = vals.index(self.options.fator_tempo) if self.options.fator_tempo in vals else 0
             self.options.fator_tempo = vals[(idx + delta) % len(vals)]
         elif i == 7:
@@ -317,6 +330,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             quantidade_humanos=self.options.humanos,
             quantidade_esteiras_maquina=self.options.maquinas,
             fator_tempo=self.options.fator_tempo,
+            perfil_visual_path=getattr(self.config, "perfil_visual_path", ""),
             massa=self.config.massa,
             tempos_maquina=self.config.tempos_maquina,
         )
@@ -339,6 +353,18 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         self.last_name = "---"
         self.plc = PlcSignals()
         self.signal_hold = {}
+        self.line_engine = IndustrialLineEngine(
+            self.engine.celula,
+            self.engine.operadores,
+            self.samples,
+            LineOptions(
+                intervalo=self.options.intervalo,
+                fator_tempo=self.options.fator_tempo,
+                quantidade_maquinas=self.options.maquinas,
+                quantidade_humanos=self.options.humanos,
+            ),
+        )
+        self.snapshot = self.line_engine.snapshot()
         self.state = "processo"
 
     def _expand_samples(self, base_samples: list[AmostraPeca], target: int) -> list[AmostraPeca]:
@@ -359,23 +385,30 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         return expanded
 
     def update_sim(self, dt: float) -> None:
-        self.elapsed += dt
-        self._update_machine(dt)
-        self._update_humans(dt)
-        self._update_plc()
-        if self._done():
+        if self.line_engine is None:
+            return
+        snap = self.line_engine.step(dt)
+        self._sync_from_engine(snap)
+        if snap.last_sample is not None:
+            self._show(snap.last_sample)
+        if snap.done:
             self._finish()
 
+    def _sync_from_engine(self, snap) -> None:
+        self.snapshot = snap
+        self.elapsed = snap.elapsed
+        self.idx_machine = snap.idx_machine
+        self.idx_human = snap.idx_human
+        self.machine_queue = snap.machine_queue
+        self.human_queue = snap.human_queue
+        self.machine_lanes = snap.machine_lanes
+        self.humans = snap.humans
+        self.score_m = snap.score_m
+        self.score_h = snap.score_h
+        self.plc = snap.plc_visible
+
     def _done(self) -> bool:
-        return (
-            bool(self.samples)
-            and self.idx_machine >= len(self.samples)
-            and self.idx_human >= len(self.samples)
-            and not self.machine_queue
-            and not self.human_queue
-            and all(not lane.jobs for lane in self.machine_lanes)
-            and all(h.livre for h in self.humans)
-        )
+        return bool(self.line_engine and self.line_engine.done())
 
     def _finish(self) -> None:
         self.final_lines = [
@@ -388,142 +421,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         self.state = "final"
 
     # ------------------------------------------------------------------
-    # Simulação industrial: cadência fixa + filas + pipeline por etapas
+    # Simulação industrial: delegada a IndustrialLineEngine
     # ------------------------------------------------------------------
-    def _update_machine(self, dt: float) -> None:
-        self.feed_machine_s += dt
-        while self.idx_machine < len(self.samples) and self.feed_machine_s >= self.options.intervalo:
-            sample = self.samples[self.idx_machine]
-            self.idx_machine += 1
-            self.feed_machine_s -= self.options.intervalo
-            self.machine_queue.append(sample)
-            self._show(sample)
-
-        for lane in self.machine_lanes:
-            if self.machine_queue and self._lane_can_accept(lane):
-                sample = self.machine_queue.pop(0)
-                lane.jobs.append(MachineJob(sample, _qimage(sample.caminho_imagem)))
-
-            for job in list(lane.jobs):
-                job.t += dt
-                if job.t < job.dur:
-                    continue
-                if job.stage == 0:  # chegou à balança
-                    job.stage, job.t, job.dur = 1, 0.0, 0.50
-                elif job.stage == 1:  # pesagem concluída, transporte para foto
-                    job.stage, job.t, job.dur = 2, 0.0, 0.55
-                elif job.stage == 2:  # chegou à câmera
-                    job.stage, job.t, job.dur = 3, 0.0, 0.30
-                elif job.stage == 3:  # câmera/OpenCV real
-                    job.result = self.engine.celula.processar(job.item)
-                    # Caso OpenCV demore mais que a janela física de captura, a peça aguarda na decisão.
-                    extra = max(0.0, job.result.resultado_visao.tempo_processamento_s - 0.30)
-                    job.stage, job.t, job.dur = 4, 0.0, 0.60 + extra
-                else:  # saída
-                    if job.result:
-                        self.score_m.add(job.item.classe_esperada, job.result.decisao, job.result.tempo_total_s)
-                    lane.jobs.remove(job)
-
-    @staticmethod
-    def _lane_can_accept(lane: MachineLane) -> bool:
-        # Pipeline real: a pesagem pode receber nova peça quando a anterior já saiu da balança.
-        return all(job.stage >= 2 for job in lane.jobs) and len(lane.jobs) < 4
-
-    def _human_dispatch_order(self) -> list[HumanPost]:
-        """Prioriza a ordem física da esteira: direita -> esquerda, linha a linha."""
-        return sorted(self.humans, key=lambda h: (h.idx // 3, -(h.idx % 3)))
-
-    def _update_humans(self, dt: float) -> None:
-        self.feed_human_s += dt
-        while self.idx_human < len(self.samples) and self.feed_human_s >= self.options.intervalo:
-            sample = self.samples[self.idx_human]
-            self.idx_human += 1
-            self.feed_human_s -= self.options.intervalo
-            self.human_queue.append(sample)
-            self._show(sample)
-
-        for post in self._human_dispatch_order():
-            if post.livre and self.human_queue:
-                sample = self.human_queue.pop(0)
-                post.travelling = sample
-                post.travel_t = 0.0
-                row, col = divmod(post.idx, 3)
-                # Velocidade visual constante: postos mais distantes recebem depois
-                # porque o trajeto é maior, não porque foi imposto um tempo-alvo.
-                distancia_colunas = 2 - col
-                distancia_linhas = row * 0.35
-                post.travel_dur = max(0.55, 0.58 + distancia_colunas * 0.46 + distancia_linhas)
-            elif post.travelling is not None:
-                post.travel_t += dt
-                if post.travel_t >= post.travel_dur:
-                    sample = post.travelling
-                    res = post.operador.inspecionar(sample)
-                    post.item = sample
-                    post.image = _qimage(sample.caminho_imagem)
-                    post.result = res
-                    post.t = 0.0
-                    post.dur = max(0.25, res.tempo_total_s)
-                    post.travelling = None
-            elif post.item is not None and post.result is not None:
-                post.t += dt
-                if post.t >= post.dur:
-                    self.score_h.add(post.item.classe_esperada, post.result.decisao, post.result.tempo_total_s)
-                    post.item = None
-                    post.image = None
-                    post.result = None
-                    post.t = 0.0
-                    post.dur = 0.0
-            else:
-                if hasattr(post.operador, "recuperar"):
-                    post.operador.recuperar(dt)
-
-    def _hold_signal(self, name: str, active: bool, hold_s: float = 0.85) -> bool:
-        """Mantém pulsos lógicos visíveis no Ladder por alguns frames."""
-        if active:
-            self.signal_hold[name] = self.elapsed + hold_s
-            return True
-        return self.signal_hold.get(name, -1.0) >= self.elapsed
-
-    def _update_plc(self) -> None:
-        machine_jobs = [job for lane in self.machine_lanes for job in lane.jobs]
-        raw_feed = bool(self.machine_queue)
-        raw_lane_free = any(self._lane_can_accept(lane) for lane in self.machine_lanes)
-        raw_transport = any(job.stage in {0, 2, 4} for job in machine_jobs)
-        raw_sensor_peso = any(job.stage == 1 for job in machine_jobs)
-        raw_peso_ok = any(job.stage >= 2 for job in machine_jobs)
-        raw_camera = any(job.stage == 3 for job in machine_jobs)
-        raw_cv_done = any(job.result is not None for job in machine_jobs)
-        raw_dec_ok = any(job.result and job.result.decisao == DecisaoInspecao.APROVADA for job in machine_jobs)
-        raw_reject = any(job.result and job.result.decisao == DecisaoInspecao.REPROVADA for job in machine_jobs)
-
-        self.plc.machine_queue_waiting = self._hold_signal("machine_queue", raw_feed, 0.65)
-        self.plc.machine_lane_free = raw_lane_free
-        self.plc.feed_ready = self.plc.machine_queue_waiting and raw_lane_free
-        self.plc.machine_transport = self._hold_signal("machine_transport", raw_transport, 0.45)
-        self.plc.motor_main = bool(machine_jobs) or bool(self.machine_queue)
-        self.plc.sensor_peso = self._hold_signal("sensor_peso", raw_sensor_peso, 0.90)
-        self.plc.peso_ok = self._hold_signal("peso_ok", raw_peso_ok, 0.70)
-        self.plc.camera_start = self._hold_signal("camera_start", raw_camera, 0.90)
-        self.plc.opencv_busy = raw_camera and not raw_cv_done
-        self.plc.opencv_done = self._hold_signal("opencv_done", raw_cv_done, 1.20)
-        self.plc.decision_ok = self._hold_signal("decision_ok", raw_dec_ok, 1.00)
-        self.plc.reject_gate = self._hold_signal("reject_gate", raw_reject, 1.00)
-
-        raw_h_queue = bool(self.human_queue)
-        raw_h_free = any(h.livre for h in self.humans)
-        raw_h_arrived = any(h.travelling is not None and h.travel_t >= h.travel_dur * 0.92 for h in self.humans)
-        raw_h_busy = any(h.item is not None or h.travelling is not None for h in self.humans)
-        raw_h_decision = any(h.item is not None and h.result is not None for h in self.humans)
-        raw_h_approve = any(h.result and h.result.decisao == DecisaoInspecao.APROVADA for h in self.humans)
-        raw_h_reject = any(h.result and h.result.decisao == DecisaoInspecao.REPROVADA for h in self.humans)
-        self.plc.human_queue_waiting = self._hold_signal("human_queue", raw_h_queue, 0.65)
-        self.plc.human_post_free = raw_h_free
-        self.plc.human_feed = self._hold_signal("human_feed", raw_h_queue and raw_h_free, 0.90)
-        self.plc.human_arrived = self._hold_signal("human_arrived", raw_h_arrived, 0.90)
-        self.plc.human_busy = raw_h_busy
-        self.plc.human_decision = self._hold_signal("human_decision", raw_h_decision, 1.10)
-        self.plc.human_approve = self._hold_signal("human_approve", raw_h_approve, 0.90)
-        self.plc.human_reject = self._hold_signal("human_reject", raw_h_reject, 0.90)
 
     def _show(self, sample: AmostraPeca) -> None:
         self.last_image = _qimage(sample.caminho_imagem)
@@ -547,6 +446,12 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         elif self.state == "ladder":
             self._draw_process(painter)
             self._draw_ladder_overlay(painter)
+        elif self.state == "mapa":
+            self._draw_process(painter)
+            self._draw_signal_map_overlay(painter)
+        elif self.state == "pipeline":
+            self._draw_process(painter)
+            self._draw_pipeline_overlay(painter)
         elif self.state == "final":
             self._draw_final(painter)
         else:
@@ -578,7 +483,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             ("DIFICULDADE", self.options.dificuldade.upper()),
             ("COMPETÊNCIA", self.options.competencia.upper()),
             ("INTERVALO", f"{self.options.intervalo:.2f}s"),
-            ("TEMPO", f"{self.options.fator_tempo:.0f}x"),
+            ("TEMPO", f"{self._fmt_speed(self.options.fator_tempo)}x"),
             ("DEFEITO SINTÉTICO", f"{self.options.taxa_defeito:.0%}"),
             ("GERAR CATÁLOGO", "SIM" if self.options.gerar_catalogo else "NÃO"),
         ]
@@ -594,7 +499,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             y += 48
         self._button(p, QRect(panel.x() + 110, panel.bottom() - 76, 210, 44), "BRIEFING", lambda: setattr(self, "state", "briefing"), GREEN)
         self._button(p, QRect(panel.right() - 320, panel.bottom() - 76, 210, 44), "SAIR", self.close, RED)
-        self._text(p, QRect(panel.x(), panel.bottom() - 25, panel.width(), 20), "SETAS/WASD alteram · ENTER avança · F11 tela cheia · L alterna ladder durante simulação", MUTED, 10, False, Qt.AlignHCenter)
+        self._text(p, QRect(panel.x(), panel.bottom() - 25, panel.width(), 20), "SETAS/WASD alteram · ENTER avança · F11 tela cheia · TAB alterna telas didáticas", MUTED, 10, False, Qt.AlignHCenter)
 
     def _menu_click(self, idx: int, delta: int) -> None:
         self.menu_idx = idx
@@ -620,7 +525,7 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
     def _draw_process(self, p: QPainter) -> None:
         self._text(p, QRect(24, 16, 390, 42), "MÁQUINA / OpenCV", BLUE, 22, True, Qt.AlignLeft)
         self._text(p, QRect(self.width() - 430, 16, 390, 42), f"BANCADA HUMANA {self.options.humanos}x", PURPLE, 22, True, Qt.AlignRight)
-        self._text(p, QRect(0, 28, self.width(), 20), f"ESPAÇO pausa | L ladder | R menu | F11 tela cheia | tempo {self.options.fator_tempo:.0f}x | t={self.elapsed:06.1f}s", MUTED, 10, False, Qt.AlignHCenter)
+        self._text(p, QRect(0, 28, self.width(), 20), f"ESPAÇO pausa | TAB telas | L ladder | R menu | F11 | tempo {self._fmt_speed(self.options.fator_tempo)}x | t={self.elapsed:06.1f}s", MUTED, 10, False, Qt.AlignHCenter)
         machine_img = QRect(38, 82, 168, 168)
         human_img = QRect(self.width() - 206, 82, 168, 168)
         self._image_box(p, machine_img, BLUE, "ORIGEM MÁQUINA")
@@ -753,6 +658,57 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
                 self._piece(p, x - 8, y - 8, approved, 15)
         for qidx, sample in enumerate(self.human_queue[:12]):
             self._piece(p, x_trunk - 8, rect.y() + 48 + qidx * 17, True, 13)
+
+    def _draw_signal_map_overlay(self, p: QPainter) -> None:
+        rect = _fit_rect(self, 0.11, 0.12, 0.78, 0.74)
+        p.fillRect(rect, QColor(4, 5, 8, 232))
+        self._panel(p, rect, CYAN, "MAPA DE SINAIS DA CÉLULA")
+        rows = [
+            ("AUTOMAÇÃO", "S_ENTRADA", self.plc.S_ENTRADA),
+            ("AUTOMAÇÃO", "S_PESO_POS", self.plc.S_PESO_POS),
+            ("AUTOMAÇÃO", "T_PESAGEM_DN", self.plc.T_PESAGEM_DN),
+            ("AUTOMAÇÃO", "MASSA_OK / MASSA_NG", self.plc.MASSA_OK or self.plc.MASSA_NG),
+            ("AUTOMAÇÃO", "Q_CAMERA_TRIGGER", self.plc.Q_CAMERA_TRIGGER),
+            ("AUTOMAÇÃO", "VISION_BUSY / DONE", self.plc.VISION_BUSY or self.plc.VISION_DONE),
+            ("AUTOMAÇÃO", "Q_APROVA / Q_REJEITA", self.plc.Q_APROVA or self.plc.Q_REJEITA),
+            ("HUMANO", "H_FILA_HUMANA", self.plc.H_FILA_HUMANA),
+            ("HUMANO", "H_POSTO_OCUPADO", self.plc.H_POSTO_OCUPADO),
+            ("HUMANO", "H_ANALISANDO", self.plc.H_ANALISANDO),
+            ("HUMANO", "H_DECISAO", self.plc.H_DECISAO),
+            ("HUMANO", "H_FADIGA_ALTA", self.plc.H_FADIGA_ALTA),
+        ]
+        y = rect.y() + 70
+        for grupo, nome, ligado in rows:
+            color = GREEN if ligado else MUTED
+            self._text(p, QRect(rect.x() + 80, y, 180, 22), grupo, GREY, 10, True, Qt.AlignLeft)
+            self._text(p, QRect(rect.x() + 250, y, 300, 22), nome, WHITE, 11, True, Qt.AlignLeft)
+            self._text(p, QRect(rect.right() - 190, y, 120, 22), "ON" if ligado else "OFF", color, 11, True, Qt.AlignRight)
+            y += 34
+        self._text(p, QRect(rect.x(), rect.bottom() - 38, rect.width(), 20), "TAB avança para Ciclo/Pipeline · L abre Ladder completo", MUTED, 10, False, Qt.AlignHCenter)
+
+    def _draw_pipeline_overlay(self, p: QPainter) -> None:
+        rect = _fit_rect(self, 0.13, 0.16, 0.74, 0.64)
+        p.fillRect(rect, QColor(4, 5, 8, 228))
+        self._panel(p, rect, ORANGE, "CICLO DA MÁQUINA E PIPELINE OPENCV")
+        etapas = [
+            ("1) Entrada", "S_ENTRADA"),
+            ("2) Pesagem", "S_PESO_POS + T_PESAGEM_DN"),
+            ("3) Captura", "Q_CAMERA_TRIGGER"),
+            ("4) OpenCV", "VISION_BUSY -> VISION_DONE"),
+            ("5) Decisão", "MASSA_OK + VISION_OK -> Q_APROVA"),
+            ("6) Rejeição", "MASSA_NG ou VISION_NG -> Q_REJEITA"),
+            ("7) Finalização", "PECA_FINALIZADA"),
+        ]
+        y = rect.y() + 74
+        for titulo, tags in etapas:
+            self._text(p, QRect(rect.x() + 70, y, 240, 22), titulo, WHITE, 12, True, Qt.AlignLeft)
+            self._text(p, QRect(rect.x() + 325, y, rect.width() - 380, 22), tags, CYAN, 11, False, Qt.AlignLeft)
+            y += 42
+        if self.snapshot is not None:
+            by_stage = self.snapshot.pieces_by_stage
+            resumo = f"Fila maq={by_stage.get('fila_maquina', 0)} | Pesagem={by_stage.get('pesagem', 0)} | Foto/OpenCV={by_stage.get('foto_opencv', 0)} | Fila humana={by_stage.get('fila_humana', 0)}"
+            self._text(p, QRect(rect.x() + 40, rect.bottom() - 70, rect.width() - 80, 20), resumo, YELLOW, 10, True, Qt.AlignHCenter)
+        self._text(p, QRect(rect.x(), rect.bottom() - 38, rect.width(), 20), "TAB retorna ao processo/mapa · + e - alteram velocidade", MUTED, 10, False, Qt.AlignHCenter)
 
     def _draw_ladder_overlay(self, p: QPainter) -> None:
         """Desenha dois CLPs virtuais separados: automação e bancada humana."""
@@ -906,6 +862,10 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         if status == StatusHumano.EM_DUVIDA or fatigue > 0.38:
             return YELLOW
         return GREEN
+
+    @staticmethod
+    def _fmt_speed(value: float) -> str:
+        return str(int(value)) if float(value).is_integer() else f"{value:.1f}"
 
 
 def DARK_QCOLOR() -> QColor:
