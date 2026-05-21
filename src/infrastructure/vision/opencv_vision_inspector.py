@@ -40,6 +40,8 @@ PESOS = {
     "contraste_local": 1.10,
     "assimetria_horizontal": 1.05,
     "score_textura": 1.35,
+    "linearidade_riscos": 1.55,
+    "razao_contorno_hull": 0.95,
     "quantidade_furos": 1.65,
 }
 
@@ -78,8 +80,8 @@ class OpenCVVisionInspector(InspetorVisao):
             desvio = max(1.4826 * mad, float(np.std(valores)), abs(centro) * self.margem_relativa, 1e-6)
             if chave == "quantidade_furos":
                 limites[chave] = (1.0, max(1.0, float(np.max(valores)) + 0.1))
-            elif chave in {"densidade_bordas", "contraste_local", "deformacao_contorno", "score_textura", "assimetria_horizontal"}:
-                limites[chave] = (max(0.0, centro - 2.5 * desvio), centro + 2.15 * desvio)
+            elif chave in {"densidade_bordas", "contraste_local", "deformacao_contorno", "score_textura", "assimetria_horizontal", "linearidade_riscos"}:
+                limites[chave] = (max(0.0, centro - 2.5 * desvio), centro + 2.05 * desvio)
             else:
                 limites[chave] = (centro - 2.35 * desvio, centro + 2.35 * desvio)
             medias[chave] = centro
@@ -90,7 +92,7 @@ class OpenCVVisionInspector(InspetorVisao):
             media_atributos=medias,
             desvios_atributos=desvios,
             pesos_atributos=PESOS.copy(),
-            limiar_score_anomalia=0.24,
+            limiar_score_anomalia=0.055,
             total_amostras_calibracao=len(attrs_validos),
         )
         return self.perfil
@@ -115,7 +117,7 @@ class OpenCVVisionInspector(InspetorVisao):
             media_atributos=dados.get("media_atributos", {}),
             desvios_atributos=dados.get("desvios_atributos", {}),
             pesos_atributos=dados.get("pesos_atributos", PESOS.copy()),
-            limiar_score_anomalia=float(dados.get("limiar_score_anomalia", 0.24)),
+            limiar_score_anomalia=float(dados.get("limiar_score_anomalia", 0.055)),
             total_amostras_calibracao=int(dados.get("total_amostras_calibracao", 0)),
         )
 
@@ -235,12 +237,29 @@ class OpenCVVisionInspector(InspetorVisao):
                     a = float(cv2.contourArea(contornos[i]))
                     if a > area * 0.008:
                         area_interna += a; furos += 1
-        mask_obj = np.zeros_like(mascara); cv2.drawContours(mask_obj, [maior], -1, 255, -1)
+        mask_obj = np.zeros_like(mascara)
+        cv2.drawContours(mask_obj, [maior], -1, 255, -1)
+        # A análise superficial usa apenas o material: o furo central é removido
+        # para evitar que sombras no vazio sejam interpretadas como defeito.
+        if hierarquia is not None:
+            for i, hi in enumerate(hierarquia[0]):
+                if int(hi[3]) == idx:
+                    a = float(cv2.contourArea(contornos[i]))
+                    if a > area * 0.008:
+                        cv2.drawContours(mask_obj, contornos, i, 0, -1)
         pixels = gray[mask_obj > 0]
         recorte = gray[y:y+h, x:x+w]; mask_rec = mask_obj[y:y+h, x:x+w]
         bordas = cv2.Canny(recorte, 45, 120)
+        bordas_material = cv2.bitwise_and(bordas, mask_rec)
+        linhas = cv2.HoughLinesP(bordas_material, 1, np.pi / 180, threshold=18, minLineLength=max(10, int(min(w, h) * 0.12)), maxLineGap=4)
+        comprimento_linhas = 0.0
+        if linhas is not None:
+            for line in linhas[:24]:
+                x1, y1, x2, y2 = line[0]
+                comprimento_linhas += float(((x2 - x1) ** 2 + (y2 - y1) ** 2) ** 0.5)
+        linearidade = float(min(1.0, comprimento_linhas / max(math.sqrt(area) * 3.0, 1e-6)))
         lap = cv2.Laplacian(recorte, cv2.CV_64F)
-        dens_bordas = float(np.mean(bordas[mask_rec > 0] > 0)) if np.any(mask_rec > 0) else 0.0
+        dens_bordas = float(np.mean(bordas_material[mask_rec > 0] > 0)) if np.any(mask_rec > 0) else 0.0
         contraste = float(np.std(lap[mask_rec > 0])) if np.any(mask_rec > 0) else 0.0
         metade = max(1, w // 2)
         esq = float(np.sum(mask_rec[:, :metade] > 0)); dir = float(np.sum(mask_rec[:, metade:] > 0))
@@ -248,14 +267,19 @@ class OpenCVVisionInspector(InspetorVisao):
         circularidade = float((4 * math.pi * area) / max(per * per, 1e-6))
         solidez = float(area / max(hull_area, 1e-6))
         extensao = float(area / max(w * h, 1e-6))
-        deform = float(max(0.0, 1.0 - solidez) + abs(1.0 - circularidade) * 0.35 + assim * 0.30)
+        razao_hull = float(per / max(cv2.arcLength(hull, True), 1e-6))
+        deform = float(max(0.0, 1.0 - solidez) + abs(1.0 - circularidade) * 0.35 + assim * 0.30 + max(0.0, razao_hull - 1.0) * 0.25)
         desvio_int = float(np.std(pixels)) if pixels.size else 0.0
-        textura = float(dens_bordas * 2.0 + contraste / 255.0 + desvio_int / 255.0)
+        residual = cv2.absdiff(recorte, cv2.GaussianBlur(recorte, (15, 15), 0))
+        residual_material = residual[mask_rec > 0]
+        residual_p95 = float(np.percentile(residual_material, 95)) if residual_material.size else 0.0
+        residual_ratio = float(np.mean(residual_material > max(10.0, residual_p95 * 0.55))) if residual_material.size else 0.0
+        textura = float(dens_bordas * 2.0 + contraste / 255.0 + desvio_int / 255.0 + residual_p95 / 170.0 + residual_ratio * 0.45)
         return AtributosGeometricos(
             area_externa=area, area_interna=area_interna, razao_area_vazada=float(area_interna/max(area,1e-6)),
             perimetro=per, circularidade=circularidade, proporcao_caixa=float(w/max(h,1)), centroide_x=cx, centroide_y=cy,
             media_intensidade=float(np.mean(pixels)) if pixels.size else 0.0, desvio_intensidade=desvio_int,
             quantidade_furos=furos, area_bbox=float(w*h), largura_px=float(w), altura_px=float(h), diametro_equivalente_px=float(math.sqrt(4*area/math.pi)),
             solidez=solidez, extensao=extensao, deformacao_contorno=deform, densidade_bordas=dens_bordas,
-            contraste_local=contraste, assimetria_horizontal=assim, score_textura=textura,
+            contraste_local=contraste, assimetria_horizontal=assim, score_textura=textura, linearidade_riscos=linearidade, razao_contorno_hull=razao_hull,
         ), []

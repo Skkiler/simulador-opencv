@@ -1,14 +1,30 @@
-"""Preparação de imagens reais, catálogo e aumento realista."""
+"""Preparação de imagens reais, catálogo e aumento realista.
+
+As variações sintéticas foram desenhadas para afetar apenas a região material
+segmentada da peça. Isso evita riscos/manchas no furo central ou no fundo escuro,
+e produz defeitos mais próximos de inspeção em grayscale: riscos tendem a ser
+sulcos escuros com leve borda clara; manchas alteram textura/contraste; e
+amassamentos atuam como sombra local com pequena deformação visual.
+"""
 from __future__ import annotations
-import csv, shutil, tarfile, zipfile
+
+import csv
+import math
+import shutil
+import tarfile
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
+
 import numpy as np
+
 try:
     import cv2
 except Exception:  # pragma: no cover
     cv2 = None
-EXTENSOES_IMAGEM = {'.png','.jpg','.jpeg','.bmp','.tif','.tiff'}
+
+EXTENSOES_IMAGEM = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
+
 
 @dataclass(slots=True)
 class ResultadoPreparacaoDataset:
@@ -17,133 +33,334 @@ class ResultadoPreparacaoDataset:
     arquivos_gerados: int
     observacao: str
 
+
 class MVTecDatasetPreprocessor:
-    def __init__(self, semente:int=42):
-        if cv2 is None: raise RuntimeError('OpenCV não está instalado. Instale com: pip install opencv-python')
+    def __init__(self, semente: int = 42):
+        if cv2 is None:
+            raise RuntimeError("OpenCV não está instalado. Instale com: pip install opencv-python")
         self.rng = np.random.default_rng(semente)
 
-    def preparar_categoria(self, origem: Path, destino: Path, categoria: str='metal_nut') -> ResultadoPreparacaoDataset:
-        origem=Path(origem); destino=Path(destino); destino.mkdir(parents=True, exist_ok=True)
-        tmp=destino/'_tmp_extraido'; shutil.rmtree(tmp, ignore_errors=True); tmp.mkdir(parents=True, exist_ok=True)
-        busca=origem
-        if origem.is_file(): self._extrair_arquivo(origem,tmp); busca=tmp
-        cat=self._encontrar_categoria(busca,categoria); dest=destino/categoria
-        shutil.rmtree(dest, ignore_errors=True); shutil.copytree(cat,dest); shutil.rmtree(tmp, ignore_errors=True)
-        return ResultadoPreparacaoDataset(dest, len(list(self._iterar_imagens(dest))), 0, 'categoria preparada')
+    def preparar_categoria(self, origem: Path, destino: Path, categoria: str = "metal_nut") -> ResultadoPreparacaoDataset:
+        origem = Path(origem)
+        destino = Path(destino)
+        destino.mkdir(parents=True, exist_ok=True)
+        tmp = destino / "_tmp_extraido"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+        busca = origem
+        if origem.is_file():
+            self._extrair_arquivo(origem, tmp)
+            busca = tmp
+        cat = self._encontrar_categoria(busca, categoria)
+        dest = destino / categoria
+        shutil.rmtree(dest, ignore_errors=True)
+        shutil.copytree(cat, dest)
+        shutil.rmtree(tmp, ignore_errors=True)
+        return ResultadoPreparacaoDataset(dest, len(list(self._iterar_imagens(dest))), 0, "categoria preparada")
 
-    def criar_catalogo_simulacao(self, raiz_categoria: Path, destino: Path, total:int=120, variantes_por_real:int=1, taxa_defeito_sintetico:float=0.28) -> ResultadoPreparacaoDataset:
-        raiz_categoria=Path(raiz_categoria); destino=Path(destino); img_dir=destino/'imagens'
-        shutil.rmtree(destino, ignore_errors=True); img_dir.mkdir(parents=True, exist_ok=True)
-        fontes=self._coletar_fontes(raiz_categoria)
-        if not fontes: raise FileNotFoundError(f'Nenhuma imagem encontrada em {raiz_categoria}')
-        self.rng.shuffle(fontes); rows=[]; i=0
+    def limpar_gerados(self, raiz_categoria: Path | None = None, destino_catalogo: Path | None = None, remover_aug: bool = True) -> ResultadoPreparacaoDataset:
+        """Remove imagens geradas pelo simulador.
+
+        Remove o catálogo processado informado e, opcionalmente, pastas *_aug da
+        categoria MVTec. Não apaga imagens originais em train/test.
+        """
+        removidos = 0
+        if destino_catalogo is not None:
+            destino_catalogo = Path(destino_catalogo)
+            if destino_catalogo.exists():
+                arquivos = len(list(destino_catalogo.rglob("*")))
+                shutil.rmtree(destino_catalogo)
+                removidos += arquivos
+        if remover_aug and raiz_categoria is not None:
+            raiz_categoria = Path(raiz_categoria)
+            if raiz_categoria.exists():
+                for pasta in list(raiz_categoria.rglob("*_aug")):
+                    if pasta.is_dir():
+                        arquivos = len(list(pasta.rglob("*")))
+                        shutil.rmtree(pasta)
+                        removidos += arquivos
+        destino = Path(destino_catalogo or raiz_categoria or ".")
+        return ResultadoPreparacaoDataset(destino, removidos, 0, "gerados removidos")
+
+    def regenerar_catalogo_simulacao(self, raiz_categoria: Path, destino: Path, total: int = 120, variantes_por_real: int = 1, taxa_defeito_sintetico: float = 0.28, limpar_aug: bool = False) -> ResultadoPreparacaoDataset:
+        """Limpa o catálogo anterior e gera uma fila nova com novas variações."""
+        self.limpar_gerados(raiz_categoria, destino, remover_aug=limpar_aug)
+        return self.criar_catalogo_simulacao(raiz_categoria, destino, total, variantes_por_real, taxa_defeito_sintetico)
+
+    def criar_catalogo_simulacao(self, raiz_categoria: Path, destino: Path, total: int = 120, variantes_por_real: int = 1, taxa_defeito_sintetico: float = 0.28) -> ResultadoPreparacaoDataset:
+        raiz_categoria = Path(raiz_categoria)
+        destino = Path(destino)
+        img_dir = destino / "imagens"
+        shutil.rmtree(destino, ignore_errors=True)
+        img_dir.mkdir(parents=True, exist_ok=True)
+        fontes = self._coletar_fontes(raiz_categoria)
+        if not fontes:
+            raise FileNotFoundError(f"Nenhuma imagem encontrada em {raiz_categoria}")
+        self.rng.shuffle(fontes)
+        rows = []
+        i = 0
         while len(rows) < total:
-            origem, classe, tipo = fontes[i % len(fontes)]; i += 1
-            img=cv2.imread(str(origem));
-            if img is None: continue
-            out=img.copy(); classe_final=classe; tipo_final=tipo; status='real_mvtec'; dif=0.16 if classe=='conforme' else 0.58
-            if variantes_por_real>0 or self.rng.random()<0.55:
-                out=self._variar_imagem_realista(out, tipo, 'medio')
-                status='real_variada'
-            if classe=='conforme' and self.rng.random()<taxa_defeito_sintetico:
-                tipo_final=str(self.rng.choice(['risco','deformacao','mancha']))
-                out=self._aplicar_defeito_sintetico(out, tipo_final, 'medio')
-                classe_final='nao_conforme'; status='sintetica_defeito'; dif=float(self.rng.uniform(.48,.85))
-            nome=f"peca_{len(rows)+1:04d}_{classe_final}_{tipo_final}.png"; rel=Path('imagens')/nome
-            cv2.imwrite(str(destino/rel), out); massa=self._massa(classe_final)
-            rows.append({'id_peca':f"P{len(rows)+1:04d}", 'caminho_imagem':str(rel).replace('\\','/'), 'classe_esperada':classe_final, 'tipo_defeito':tipo_final, 'massa_simulada_g':f'{massa:.3f}', 'dificuldade_visual':f'{dif:.3f}', 'status_catalogo':status, 'origem':str(origem).replace('\\','/')})
-        with (destino/'manifest.csv').open('w', newline='', encoding='utf-8') as f:
-            wr=csv.DictWriter(f, fieldnames=list(rows[0].keys())); wr.writeheader(); wr.writerows(rows)
-        return ResultadoPreparacaoDataset(destino, len(fontes), len(rows), 'catálogo de simulação criado')
+            origem, classe, tipo = fontes[i % len(fontes)]
+            i += 1
+            img = cv2.imread(str(origem))
+            if img is None:
+                continue
+            out = img.copy()
+            classe_final = classe
+            tipo_final = tipo
+            status = "real_mvtec"
+            dif = 0.16 if classe == "conforme" else 0.58
+            if variantes_por_real > 0 or self.rng.random() < 0.55:
+                out = self._variar_imagem_realista(out, tipo, "medio")
+                status = "real_variada"
+            if classe == "conforme" and self.rng.random() < taxa_defeito_sintetico:
+                tipo_final = str(self.rng.choice(["risco", "risco_curvo", "arranho_fino", "deformacao", "mancha", "contaminacao", "micro_entalhe", "desgaste_borda"]))
+                out = self._aplicar_defeito_sintetico(out, tipo_final, "medio")
+                classe_final = "nao_conforme"
+                status = "sintetica_defeito_material"
+                dif = float(self.rng.uniform(0.48, 0.85))
+            nome = f"peca_{len(rows)+1:04d}_{classe_final}_{tipo_final}.png"
+            rel = Path("imagens") / nome
+            cv2.imwrite(str(destino / rel), out)
+            massa = self._massa(classe_final)
+            rows.append({
+                "id_peca": f"P{len(rows)+1:04d}",
+                "caminho_imagem": str(rel).replace("\\", "/"),
+                "classe_esperada": classe_final,
+                "tipo_defeito": tipo_final,
+                "massa_simulada_g": f"{massa:.3f}",
+                "dificuldade_visual": f"{dif:.3f}",
+                "status_catalogo": status,
+                "origem": str(origem).replace("\\", "/"),
+            })
+        with (destino / "manifest.csv").open("w", newline="", encoding="utf-8") as f:
+            wr = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+            wr.writeheader()
+            wr.writerows(rows)
+        return ResultadoPreparacaoDataset(destino, len(fontes), len(rows), "catálogo de simulação criado")
 
-    def aumentar_categoria(self, raiz_categoria: Path, variantes_por_imagem:int=2, incluir_treino:bool=False, intensidade:str='medio') -> ResultadoPreparacaoDataset:
-        raiz_categoria=Path(raiz_categoria); fontes=[]
-        for subset in ['test'] + (['train'] if incluir_treino else []):
-            raiz=raiz_categoria/subset
+    def aumentar_categoria(self, raiz_categoria: Path, variantes_por_imagem: int = 2, incluir_treino: bool = False, intensidade: str = "medio") -> ResultadoPreparacaoDataset:
+        raiz_categoria = Path(raiz_categoria)
+        fontes = []
+        for subset in ["test"] + (["train"] if incluir_treino else []):
+            raiz = raiz_categoria / subset
             if raiz.exists():
-                for pasta in sorted(p for p in raiz.iterdir() if p.is_dir() and not p.name.endswith('_aug')): fontes.extend(self._iterar_imagens(pasta))
-        ger=0
+                for pasta in sorted(p for p in raiz.iterdir() if p.is_dir() and not p.name.endswith("_aug")):
+                    fontes.extend(self._iterar_imagens(pasta))
+        ger = 0
         for imagem in fontes:
-            img=cv2.imread(str(imagem));
-            if img is None: continue
-            dest=imagem.parent.parent/f'{imagem.parent.name}_aug'; dest.mkdir(parents=True, exist_ok=True)
-            for i in range(max(1,variantes_por_imagem)):
-                aug=self._variar_imagem_realista(img, imagem.parent.name, intensidade)
-                if imagem.parent.name != 'good' and self.rng.random()<0.55: aug=self._aplicar_defeito_sintetico(aug, self._normalizar_tipo(imagem.parent.name), intensidade)
-                cv2.imwrite(str(dest/f'{imagem.stem}_aug_{i:02d}{imagem.suffix}'), aug); ger+=1
-        return ResultadoPreparacaoDataset(raiz_categoria, len(fontes), ger, 'aumento realista concluído')
+            img = cv2.imread(str(imagem))
+            if img is None:
+                continue
+            dest = imagem.parent.parent / f"{imagem.parent.name}_aug"
+            dest.mkdir(parents=True, exist_ok=True)
+            tipo = self._normalizar_tipo(imagem.parent.name)
+            for i in range(max(1, variantes_por_imagem)):
+                aug = self._variar_imagem_realista(img, tipo, intensidade)
+                if imagem.parent.name != "good" and self.rng.random() < 0.65:
+                    aug = self._aplicar_defeito_sintetico(aug, tipo, intensidade)
+                cv2.imwrite(str(dest / f"{imagem.stem}_aug_{i:02d}{imagem.suffix}"), aug)
+                ger += 1
+        return ResultadoPreparacaoDataset(raiz_categoria, len(fontes), ger, "aumento realista concluído")
 
     def _coletar_fontes(self, raiz: Path):
-        out=[]
-        for subset in ('test','train'):
-            rs=raiz/subset
-            if not rs.exists(): continue
-            for pasta in sorted(p for p in rs.iterdir() if p.is_dir() and not p.name.endswith('_aug')):
-                classe='conforme' if pasta.name=='good' else 'nao_conforme'; tipo=self._normalizar_tipo(pasta.name)
-                for img in self._iterar_imagens(pasta): out.append((img,classe,tipo))
+        out = []
+        for subset in ("test", "train"):
+            rs = raiz / subset
+            if not rs.exists():
+                continue
+            for pasta in sorted(p for p in rs.iterdir() if p.is_dir() and not p.name.endswith("_aug")):
+                classe = "conforme" if pasta.name == "good" else "nao_conforme"
+                tipo = self._normalizar_tipo(pasta.name)
+                for img in self._iterar_imagens(pasta):
+                    out.append((img, classe, tipo))
         return out
 
-    def _variar_imagem_realista(self, img, tipo='good', intensidade='medio'):
-        h,w=img.shape[:2]; mult={'leve':.65,'medio':1.0,'forte':1.35}.get(intensidade,1.0); out=img.copy()
-        margem=int(4*mult); src=np.float32([[0,0],[w-1,0],[0,h-1],[w-1,h-1]]); dst=src+self.rng.uniform(-margem,margem,src.shape).astype(np.float32)
-        out=cv2.warpPerspective(out, cv2.getPerspectiveTransform(src,dst), (w,h), borderMode=cv2.BORDER_REFLECT)
-        mat=cv2.getRotationMatrix2D((w/2,h/2), float(self.rng.uniform(-5,5)*mult), float(self.rng.uniform(.97,1.03)))
-        mat[0,2]+=float(self.rng.uniform(-3,3)*mult); mat[1,2]+=float(self.rng.uniform(-3,3)*mult)
-        out=cv2.warpAffine(out, mat, (w,h), borderMode=cv2.BORDER_REFLECT)
-        if self.rng.random()<.45:
-            f=float(self.rng.uniform(.60,.90)); small=cv2.resize(out,(max(12,int(w*f)),max(12,int(h*f))),interpolation=cv2.INTER_AREA); out=cv2.resize(small,(w,h),interpolation=cv2.INTER_LINEAR)
-        if self.rng.random()<.40: out=cv2.GaussianBlur(out, (3 if self.rng.random()<.8 else 5,)*2, 0)
-        noise=self.rng.normal(0,float(self.rng.uniform(1.5,5.5)*mult),out.shape).astype(np.int16); out=np.clip(out.astype(np.int16)+noise,0,255).astype(np.uint8)
-        return np.clip(out.astype(np.float32)*float(self.rng.uniform(.92,1.08))+float(self.rng.uniform(-8,8)*mult),0,255).astype(np.uint8)
+    def _variar_imagem_realista(self, img, tipo="good", intensidade="medio"):
+        h, w = img.shape[:2]
+        mult = {"leve": 0.65, "medio": 1.0, "forte": 1.35}.get(intensidade, 1.0)
+        out = img.copy()
 
-    def _aplicar_defeito_sintetico(self, img, tipo, intensidade='medio'):
-        out=img.copy(); h,w=out.shape[:2]; mask=self._mascara_material(out); pts=np.column_stack(np.where(mask>0))
-        if pts.size == 0: return out
-        mult={'leve':.65,'medio':1.0,'forte':1.35}.get(intensidade,1.0)
+        # Movimento de câmera/esteira: perspectiva e rotação muito pequenas.
+        margem = int(3.2 * mult)
+        src = np.float32([[0, 0], [w - 1, 0], [0, h - 1], [w - 1, h - 1]])
+        dst = src + self.rng.uniform(-margem, margem, src.shape).astype(np.float32)
+        out = cv2.warpPerspective(out, cv2.getPerspectiveTransform(src, dst), (w, h), borderMode=cv2.BORDER_REFLECT)
+        mat = cv2.getRotationMatrix2D((w / 2, h / 2), float(self.rng.uniform(-4.0, 4.0) * mult), float(self.rng.uniform(0.975, 1.025)))
+        mat[0, 2] += float(self.rng.uniform(-2.5, 2.5) * mult)
+        mat[1, 2] += float(self.rng.uniform(-2.5, 2.5) * mult)
+        out = cv2.warpAffine(out, mat, (w, h), borderMode=cv2.BORDER_REFLECT)
+
+        # Câmera/iluminação: leve variação de foco, resolução e contraste.
+        if self.rng.random() < 0.38:
+            f = float(self.rng.uniform(0.68, 0.92))
+            small = cv2.resize(out, (max(16, int(w * f)), max(16, int(h * f))), interpolation=cv2.INTER_AREA)
+            out = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
+        if self.rng.random() < 0.34:
+            k = 3 if self.rng.random() < 0.88 else 5
+            out = cv2.GaussianBlur(out, (k, k), 0)
+        noise = self.rng.normal(0, float(self.rng.uniform(0.8, 3.6) * mult), out.shape).astype(np.int16)
+        out = np.clip(out.astype(np.int16) + noise, 0, 255).astype(np.uint8)
+        alpha = float(self.rng.uniform(0.94, 1.06))
+        beta = float(self.rng.uniform(-6, 6) * mult)
+        return np.clip(out.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
+
+    def _aplicar_defeito_sintetico(self, img, tipo, intensidade="medio"):
+        out = img.copy()
+        h, w = out.shape[:2]
+        material = self._mascara_material(out)
+        material = cv2.erode(material, np.ones((3, 3), np.uint8), iterations=1)
+        pts = np.column_stack(np.where(material > 0))
+        if pts.size == 0:
+            return out
+        mult = {"leve": 0.65, "medio": 1.0, "forte": 1.35}.get(intensidade, 1.0)
+
         def ponto_material():
-            y,x=pts[int(self.rng.integers(0,len(pts)))]; return int(x),int(y)
-        if tipo=='risco':
-            for _ in range(int(self.rng.integers(1,3))):
-                x1,y1=ponto_material(); x2,y2=ponto_material(); cor=int(self.rng.integers(45,230)); esp=max(1,int(self.rng.integers(1,3)*mult)); cv2.line(out,(x1,y1),(x2,y2),(cor,cor,cor),esp,cv2.LINE_AA)
-        elif tipo in {'deformacao','amassado'}:
-            overlay=out.copy(); x,y=ponto_material(); rx=int(self.rng.integers(8,max(9,w//8))*mult); ry=int(self.rng.integers(6,max(7,h//10))*mult); cv2.ellipse(overlay,(x,y),(rx,ry),float(self.rng.uniform(0,180)),0,360,(35,35,35),-1,cv2.LINE_AA); out=cv2.addWeighted(overlay,.24,out,.76,0)
-        elif tipo in {'mancha','contaminacao'}:
-            overlay=out.copy()
-            for _ in range(int(self.rng.integers(1,4))):
-                x,y=ponto_material(); r=int(self.rng.integers(6,18)*mult); cor=int(self.rng.integers(20,90)); cv2.circle(overlay,(x,y),r,(cor,cor,cor),-1,cv2.LINE_AA)
-            out=cv2.addWeighted(overlay,.32,out,.68,0)
+            y, x = pts[int(self.rng.integers(0, len(pts)))]
+            return int(x), int(y)
+
+        tipo = self._normalizar_tipo(tipo)
+        if tipo in {"risco", "risco_curvo", "arranho_fino"}:
+            qtd = int(self.rng.integers(3, 7)) if tipo == "arranho_fino" else int(self.rng.integers(1, 3))
+            for _ in range(qtd):
+                scratch = np.zeros((h, w), dtype=np.uint8)
+                x1, y1 = ponto_material()
+                angle = float(self.rng.uniform(0, 2 * math.pi))
+                length = int(self.rng.integers(max(18, w // 10), max(20, w // 3)) * mult)
+                x2 = int(np.clip(x1 + math.cos(angle) * length, 0, w - 1))
+                y2 = int(np.clip(y1 + math.sin(angle) * length, 0, h - 1))
+                thickness = max(1, int(self.rng.integers(1, 3) * mult))
+                if tipo == "risco_curvo":
+                    xm = int((x1 + x2) / 2 + self.rng.uniform(-20, 20) * mult)
+                    ym = int((y1 + y2) / 2 + self.rng.uniform(-20, 20) * mult)
+                    curve = np.array([[x1, y1], [xm, ym], [x2, y2]], dtype=np.int32)
+                    cv2.polylines(scratch, [curve], False, 255, thickness, cv2.LINE_AA)
+                else:
+                    cv2.line(scratch, (x1, y1), (x2, y2), 255, thickness, cv2.LINE_AA)
+                scratch = cv2.bitwise_and(scratch, material)
+                if not np.any(scratch):
+                    continue
+                # Sulco escuro + borda clara sutil, mais crível em grayscale metálico.
+                dark = cv2.GaussianBlur(scratch, (3, 3), 0)
+                rim = cv2.dilate(scratch, np.ones((3, 3), np.uint8), iterations=1)
+                rim = cv2.subtract(rim, scratch)
+                out = self._aplicar_delta_grayscale(out, dark, -float(self.rng.uniform(18, 45) * mult))
+                out = self._aplicar_delta_grayscale(out, rim, float(self.rng.uniform(4, 14) * mult))
+        elif tipo in {"deformacao", "amassado", "micro_entalhe"}:
+            dent = np.zeros((h, w), dtype=np.uint8)
+            x, y = ponto_material()
+            rx = int(self.rng.integers(8, max(9, w // 7)) * mult)
+            ry = int(self.rng.integers(5, max(7, h // 10)) * mult)
+            cv2.ellipse(dent, (x, y), (rx, ry), float(self.rng.uniform(0, 180)), 0, 360, 255, -1, cv2.LINE_AA)
+            dent = cv2.bitwise_and(cv2.GaussianBlur(dent, (7, 7), 0), material)
+            out = self._aplicar_delta_grayscale(out, dent, -float(self.rng.uniform(14, 34) * mult))
+            edge = cv2.Canny(dent, 40, 120)
+            out = self._aplicar_delta_grayscale(out, edge, float(self.rng.uniform(3, 10) * mult))
+        elif tipo == "desgaste_borda":
+            edge_zone = cv2.subtract(material, cv2.erode(material, np.ones((7, 7), np.uint8), iterations=1))
+            edge_pts = np.column_stack(np.where(edge_zone > 0))
+            if edge_pts.size:
+                wear = np.zeros((h, w), dtype=np.uint8)
+                for _ in range(int(self.rng.integers(2, 5))):
+                    yy, xx = edge_pts[int(self.rng.integers(0, len(edge_pts)))]
+                    rx = int(self.rng.integers(5, 14) * mult)
+                    ry = int(self.rng.integers(3, 10) * mult)
+                    cv2.ellipse(wear, (int(xx), int(yy)), (rx, ry), float(self.rng.uniform(0, 180)), 0, 360, 255, -1, cv2.LINE_AA)
+                wear = cv2.bitwise_and(cv2.GaussianBlur(wear, (5, 5), 0), material)
+                out = self._aplicar_delta_grayscale(out, wear, -float(self.rng.uniform(16, 38) * mult))
+                edge = cv2.Canny(wear, 30, 100)
+                out = self._aplicar_delta_grayscale(out, edge, float(self.rng.uniform(4, 12) * mult))
+        elif tipo in {"mancha", "contaminacao", "desconhecido"}:
+            blob = np.zeros((h, w), dtype=np.uint8)
+            for _ in range(int(self.rng.integers(1, 4))):
+                x, y = ponto_material()
+                r = int(self.rng.integers(7, 22) * mult)
+                cv2.circle(blob, (x, y), r, 255, -1, cv2.LINE_AA)
+            blob = cv2.bitwise_and(cv2.GaussianBlur(blob, (9, 9), 0), material)
+            out = self._aplicar_delta_grayscale(out, blob, -float(self.rng.uniform(10, 28) * mult))
+            stain_noise = self.rng.normal(0, 2.5 * mult, out.shape[:2]).astype(np.float32)
+            for c in range(3):
+                chan = out[:, :, c].astype(np.float32)
+                chan[blob > 0] = np.clip(chan[blob > 0] + stain_noise[blob > 0], 0, 255)
+                out[:, :, c] = chan.astype(np.uint8)
         return out
+
+    def _aplicar_delta_grayscale(self, img, mask, delta: float):
+        if mask.ndim == 3:
+            mask = cv2.cvtColor(mask, cv2.COLOR_BGR2GRAY)
+        alpha = (mask.astype(np.float32) / 255.0)[:, :, None]
+        out = img.astype(np.float32) + alpha * delta
+        return np.clip(out, 0, 255).astype(np.uint8)
 
     def _mascara_material(self, img):
-        gray=cv2.cvtColor(img,cv2.COLOR_BGR2GRAY); blur=cv2.GaussianBlur(gray,(5,5),0); _,m=cv2.threshold(blur,0,255,cv2.THRESH_BINARY+cv2.THRESH_OTSU)
-        if np.mean(m>0)>.55: m=cv2.bitwise_not(m)
-        kernel=np.ones((5,5),np.uint8); m=cv2.morphologyEx(m,cv2.MORPH_CLOSE,kernel,iterations=2)
-        return m
+        """Retorna máscara apenas do material da peça, excluindo fundo e furo."""
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        blur = cv2.GaussianBlur(gray, (5, 5), 0)
+        _, m = cv2.threshold(blur, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        if np.mean(m > 0) > 0.55:
+            m = cv2.bitwise_not(m)
+        contornos, hierarquia = cv2.findContours(m, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
+        if not contornos:
+            return m
+        areas = [cv2.contourArea(c) for c in contornos]
+        idx = int(np.argmax(areas))
+        material = np.zeros_like(m)
+        cv2.drawContours(material, contornos, idx, 255, -1)
+        if hierarquia is not None:
+            for i, hi in enumerate(hierarquia[0]):
+                if int(hi[3]) == idx and cv2.contourArea(contornos[i]) > max(areas[idx] * 0.006, 16):
+                    cv2.drawContours(material, contornos, i, 0, -1)
+        material = cv2.morphologyEx(material, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
+        return material
 
     def _massa(self, classe):
-        if classe=='conforme' or self.rng.random()>.55: return float(self.rng.normal(12.0,.16))
-        return float(12.0 + (-1 if self.rng.random()<.5 else 1)*self.rng.uniform(.85,1.85))
+        if classe == "conforme" or self.rng.random() > 0.55:
+            return float(self.rng.normal(12.0, 0.16))
+        return float(12.0 + (-1 if self.rng.random() < 0.5 else 1) * self.rng.uniform(0.85, 1.85))
 
     def _extrair_arquivo(self, arquivo: Path, destino: Path):
-        suf=''.join(arquivo.suffixes).lower()
-        if arquivo.suffix.lower()=='.zip': zipfile.ZipFile(arquivo).extractall(destino)
-        elif suf.endswith(('.tar','.tar.gz','.tgz','.tar.xz')): tarfile.open(arquivo).extractall(destino)
-        else: raise ValueError(f'Formato não suportado: {arquivo}')
-    def _encontrar_categoria(self, raiz:Path, categoria:str):
+        suf = "".join(arquivo.suffixes).lower()
+        if arquivo.suffix.lower() == ".zip":
+            zipfile.ZipFile(arquivo).extractall(destino)
+        elif suf.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz")):
+            tarfile.open(arquivo).extractall(destino)
+        else:
+            raise ValueError(f"Formato não suportado: {arquivo}")
+
+    def _encontrar_categoria(self, raiz: Path, categoria: str):
         for p in Path(raiz).rglob(categoria):
-            if p.is_dir() and (p/'train').exists() and (p/'test').exists(): return p
-        if Path(raiz).name==categoria and (Path(raiz)/'train').exists(): return Path(raiz)
-        raise FileNotFoundError(f'Categoria {categoria!r} não encontrada em {raiz}')
-    def _iterar_imagens(self, raiz:Path):
-        for a in sorted(Path(raiz).rglob('*')):
-            if a.is_file() and a.suffix.lower() in EXTENSOES_IMAGEM: yield a
+            if p.is_dir() and (p / "train").exists() and (p / "test").exists():
+                return p
+        if Path(raiz).name == categoria and (Path(raiz) / "train").exists():
+            return Path(raiz)
+        raise FileNotFoundError(f"Categoria {categoria!r} não encontrada em {raiz}")
+
+    def _iterar_imagens(self, raiz: Path):
+        for a in sorted(Path(raiz).rglob("*")):
+            if a.is_file() and a.suffix.lower() in EXTENSOES_IMAGEM:
+                yield a
+
     @staticmethod
     def _normalizar_tipo(nome):
-        nome=(nome or '').lower()
-        if nome in {'good','conforme','nenhum'}: return 'nenhum'
-        if 'scratch' in nome or 'risco' in nome: return 'risco'
-        if 'dent' in nome or 'bent' in nome or 'amass' in nome: return 'amassado'
-        if 'color' in nome or 'mancha' in nome: return 'mancha'
-        if 'contamin' in nome: return 'contaminacao'
-        if 'deform' in nome: return 'deformacao'
-        return 'desconhecido'
+        nome = (nome or "").lower()
+        if nome in {"good", "conforme", "nenhum"}:
+            return "nenhum"
+        if "curv" in nome:
+            return "risco_curvo"
+        if "arranh" in nome or "hairline" in nome:
+            return "arranho_fino"
+        if "scratch" in nome or "risco" in nome:
+            return "risco"
+        if "dent" in nome or "bent" in nome or "amass" in nome:
+            return "amassado"
+        if "notch" in nome or "entalhe" in nome:
+            return "micro_entalhe"
+        if "desgaste" in nome or "borda" in nome or "lasca" in nome:
+            return "desgaste_borda"
+        if "color" in nome or "mancha" in nome:
+            return "mancha"
+        if "contamin" in nome:
+            return "contaminacao"
+        if "deform" in nome:
+            return "deformacao"
+        return "desconhecido"

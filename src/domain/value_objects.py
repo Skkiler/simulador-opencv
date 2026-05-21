@@ -28,6 +28,8 @@ class AtributosGeometricos:
     contraste_local: float = 0.0
     assimetria_horizontal: float = 0.0
     score_textura: float = 0.0
+    linearidade_riscos: float = 0.0
+    razao_contorno_hull: float = 0.0
 
     def como_dict(self) -> Dict[str, float]:
         return {
@@ -53,6 +55,8 @@ class AtributosGeometricos:
             "contraste_local": self.contraste_local,
             "assimetria_horizontal": self.assimetria_horizontal,
             "score_textura": self.score_textura,
+            "linearidade_riscos": self.linearidade_riscos,
+            "razao_contorno_hull": self.razao_contorno_hull,
         }
 
 
@@ -62,7 +66,7 @@ class PerfilReferenciaVisual:
     media_atributos: Dict[str, float] = field(default_factory=dict)
     desvios_atributos: Dict[str, float] = field(default_factory=dict)
     pesos_atributos: Dict[str, float] = field(default_factory=dict)
-    limiar_score_anomalia: float = 0.24
+    limiar_score_anomalia: float = 0.055
     total_amostras_calibracao: int = 0
 
     def dentro_da_faixa(self, nome: str, valor: float) -> bool:

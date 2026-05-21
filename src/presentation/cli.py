@@ -37,6 +37,22 @@ def cmd_preparar_catalogo(args):
     r=MVTecDatasetPreprocessor(args.semente).criar_catalogo_simulacao(Path(args.dataset), Path(args.destino), args.total, args.variantes, args.taxa_defeito)
     print(f"Catálogo criado em: {r.destino}\nFonte real lida: {r.arquivos_processados}\nPeças enfileiradas: {r.arquivos_gerados}")
 
+
+def cmd_limpar_gerados(args):
+    r = MVTecDatasetPreprocessor(args.semente).limpar_gerados(
+        Path(args.dataset) if args.dataset else None,
+        Path(args.catalogo) if args.catalogo else None,
+        remover_aug=not args.manter_aug,
+    )
+    print(f"Limpeza concluída. Itens removidos/varridos: {r.arquivos_processados}. Alvo: {r.destino}")
+
+
+def cmd_regenerar_catalogo(args):
+    r = MVTecDatasetPreprocessor(args.semente).regenerar_catalogo_simulacao(
+        Path(args.dataset), Path(args.destino), args.total, args.variantes, args.taxa_defeito, limpar_aug=args.limpar_aug
+    )
+    print(f"Catálogo regenerado em: {r.destino}\nFonte real lida: {r.arquivos_processados}\nPeças enfileiradas: {r.arquivos_gerados}")
+
 def cmd_fonte_real(args):
     print("Fonte real recomendada: MVTec AD, categoria metal_nut.")
     print("Página oficial: https://www.mvtec.com/research-teaching/datasets/mvtec-ad")
@@ -75,6 +91,8 @@ def main():
     p=sub.add_parser('preparar-mvtec'); p.add_argument('--origem',required=True); p.add_argument('--destino',default='data/raw/mvtec'); p.add_argument('--categoria',default='metal_nut'); p.add_argument('--semente',type=int,default=42); p.set_defaults(func=cmd_preparar_mvtec)
     p=sub.add_parser('aumentar-dataset'); p.add_argument('--dataset',default=str(_caminho_padrao_dataset())); p.add_argument('--variantes',type=int,default=2); p.add_argument('--incluir-treino',action='store_true'); p.add_argument('--intensidade',choices=['leve','medio','forte'],default='medio'); p.add_argument('--semente',type=int,default=42); p.set_defaults(func=cmd_aumentar_dataset)
     p=sub.add_parser('preparar-catalogo'); p.add_argument('--dataset',default=str(_caminho_padrao_dataset())); p.add_argument('--destino',default='data/processed/catalogo_simulacao'); p.add_argument('--total',type=int,default=120); p.add_argument('--variantes',type=int,default=1); p.add_argument('--taxa-defeito',type=float,default=0.28); p.add_argument('--semente',type=int,default=42); p.set_defaults(func=cmd_preparar_catalogo)
+    p=sub.add_parser('limpar-gerados'); p.add_argument('--dataset',default=str(_caminho_padrao_dataset())); p.add_argument('--catalogo',default='data/processed/catalogo_simulacao'); p.add_argument('--manter-aug',action='store_true'); p.add_argument('--semente',type=int,default=42); p.set_defaults(func=cmd_limpar_gerados)
+    p=sub.add_parser('regenerar-catalogo'); p.add_argument('--dataset',default=str(_caminho_padrao_dataset())); p.add_argument('--destino',default='data/processed/catalogo_simulacao'); p.add_argument('--total',type=int,default=120); p.add_argument('--variantes',type=int,default=1); p.add_argument('--taxa-defeito',type=float,default=0.28); p.add_argument('--limpar-aug',action='store_true'); p.add_argument('--semente',type=int,default=42); p.set_defaults(func=cmd_regenerar_catalogo)
     p=sub.add_parser('fonte-real'); p.set_defaults(func=cmd_fonte_real)
     p=sub.add_parser('simular'); p.add_argument('--dataset',default=str(_caminho_padrao_dataset())); p.add_argument('--resultados',default='data/results'); _args_cenario(p); p.set_defaults(func=cmd_simular)
     p=sub.add_parser('game'); p.add_argument('--dataset',default=str(_caminho_padrao_dataset())); _args_cenario(p); p.set_defaults(func=cmd_game)

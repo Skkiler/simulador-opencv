@@ -7,7 +7,7 @@ mouse/teclado.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -19,7 +19,7 @@ from src.domain.enums import ClasseReal, DecisaoInspecao, StatusHumano
 from src.domain.value_objects import ConfiguracaoSimulacao
 from src.infrastructure.dataset.mvtec_preprocessor import MVTecDatasetPreprocessor
 
-W, H = 1280, 820
+W, H = 1280, 720
 FPS = 60
 
 BLACK = (4, 5, 8)
@@ -89,14 +89,19 @@ class Opc:
 
 
 @dataclass(slots=True)
-class MachineLane:
-    idx: int
-    item: AmostraPeca | None = None
+class MachineJob:
+    item: AmostraPeca
     img: pygame.Surface | None = None
     res: ResultadoInspecaoAutomatizada | None = None
     stage: int = 0
     t: float = 0.0
-    dur: float = 0.5
+    dur: float = 0.55
+
+
+@dataclass(slots=True)
+class MachineLane:
+    idx: int
+    jobs: list[MachineJob] = field(default_factory=list)
     feed_timer: float = 0.0
     interval: float = 1.0
 
@@ -128,7 +133,12 @@ class PixelSim:
     def __init__(self, dataset: Path, config: ConfiguracaoSimulacao):
         pygame.init()
         pygame.display.set_caption("A3 Arcade // OpenCV Real")
-        self.screen = pygame.display.set_mode((W, H))
+        self.fullscreen = False
+        self.display = pygame.display.set_mode((W, H), pygame.RESIZABLE)
+        # Superfície lógica 16:9. Em fullscreen ela é escalada preservando proporção,
+        # sem o achatamento vertical que deixava os textos borrados em 16:9.
+        self.screen = pygame.Surface((W, H)).convert()
+        self._render_rect = pygame.Rect(0, 0, W, H)
         self.clock = pygame.time.Clock()
         self.font_title = pygame.font.SysFont("consolas", 28, bold=True)
         self.font_h1 = pygame.font.SysFont("consolas", 21, bold=True)
@@ -168,7 +178,7 @@ class PixelSim:
             if self.state == "sim" and not self.paused:
                 self.update(dt * self.opc.velocidade)
             self.draw()
-            pygame.display.flip()
+            self._present()
         pygame.quit()
 
     def _events(self) -> None:
@@ -177,10 +187,15 @@ class PixelSim:
                 self.running = False
             elif e.type == pygame.KEYDOWN:
                 self._key(e.key)
+            elif e.type == pygame.VIDEORESIZE and not self.fullscreen:
+                self.display = pygame.display.set_mode(e.size, pygame.RESIZABLE)
             elif e.type == pygame.MOUSEBUTTONDOWN and e.button == 1:
-                self._click(e.pos)
+                self._click(self._to_canvas(e.pos))
 
     def _key(self, key: int) -> None:
+        if key == pygame.K_F11:
+            self.toggle_fullscreen()
+            return
         if key == pygame.K_ESCAPE:
             if self.state == "sim":
                 self.state = "menu"
@@ -216,6 +231,44 @@ class PixelSim:
             if btn.rect.collidepoint(pos):
                 btn.action()
                 break
+
+    def toggle_fullscreen(self) -> None:
+        """Alterna fullscreen preenchendo o display real, mas mantendo layout lógico."""
+        self.fullscreen = not self.fullscreen
+        if self.fullscreen:
+            self.display = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        else:
+            self.display = pygame.display.set_mode((W, H), pygame.RESIZABLE)
+
+    def _to_canvas(self, pos: tuple[int, int]) -> tuple[int, int]:
+        rect = self._render_rect
+        if rect.w <= 0 or rect.h <= 0:
+            return pos
+        x = int((pos[0] - rect.x) * W / rect.w)
+        y = int((pos[1] - rect.y) * H / rect.h)
+        return (clamp(x, 0, W - 1), clamp(y, 0, H - 1))
+
+    def _mouse_canvas(self) -> tuple[int, int]:
+        return self._to_canvas(pygame.mouse.get_pos())
+
+    def _present(self) -> None:
+        dw, dh = self.display.get_size()
+        if dw <= 0 or dh <= 0:
+            return
+        scale = min(dw / W, dh / H)
+        target_w = max(1, int(W * scale))
+        target_h = max(1, int(H * scale))
+        x = (dw - target_w) // 2
+        y = (dh - target_h) // 2
+        self._render_rect = pygame.Rect(x, y, target_w, target_h)
+        self.display.fill(BLACK)
+        if target_w == W and target_h == H:
+            self.display.blit(self.screen, (x, y))
+        else:
+            # Escala uniforme em 16:9; evita distorção e melhora a legibilidade.
+            scaled = pygame.transform.smoothscale(self.screen, (target_w, target_h))
+            self.display.blit(scaled, (x, y))
+        pygame.display.flip()
 
     def adjust(self, d: int) -> None:
         if self.menu_i == 0:
@@ -286,7 +339,7 @@ class PixelSim:
             bool(self.samples)
             and self.idx_m >= len(self.samples)
             and not self.machine_waiting
-            and all(l.item is None for l in self.machine_lanes)
+            and all(not l.jobs for l in self.machine_lanes)
             and self.idx_h >= len(self.samples)
             and not self.human_waiting
             and all(h.livre for h in self.humans)
@@ -304,17 +357,11 @@ class PixelSim:
         self.state = "final"
 
     def update_machine(self, dt: float) -> None:
-        free_ratio = sum(1 for l in self.machine_lanes if l.item is None) / max(1, len(self.machine_lanes))
+        # Cadência fixa: a esteira não acelera/desacelera artificialmente. Se a
+        # linha atrasar, as peças acumulam no alimentador visual.
         machine_interval = self.opc.intervalo
-        if free_ratio > 0.70 and len(self.machine_waiting) < len(self.machine_lanes) + 2:
-            machine_interval = max(0.65, self.opc.intervalo - 0.22)
-        elif self.machine_waiting or free_ratio < 0.34:
-            machine_interval = min(1.75, self.opc.intervalo + 0.28)
-
-        # A origem continua recebendo peças em cadência estável. Se as baias
-        # estiverem ocupadas, a peça entra em espera visual na esteira lateral.
         self._machine_feed += dt
-        if self.idx_m < len(self.samples) and self._machine_feed >= machine_interval and len(self.machine_waiting) < 10:
+        if self.idx_m < len(self.samples) and self._machine_feed >= machine_interval and len(self.machine_waiting) < 40:
             sample = self.samples[self.idx_m]
             self.idx_m += 1
             self._machine_feed = 0.0
@@ -322,63 +369,52 @@ class PixelSim:
             self.show(sample)
 
         for lane in self.machine_lanes:
-            if lane.item is None and self.machine_waiting:
+            if self.machine_waiting and self._machine_lane_accepts_new_piece(lane):
                 sample = self.machine_waiting.pop(0)
-                lane.item = sample
-                lane.img = load_img(sample.caminho_imagem, (64, 64))
-                lane.res = None
-                lane.stage = 0
-                lane.t = 0.0
-                lane.dur = 0.75  # viagem controlada da origem até a baia de pesagem
+                lane.jobs.append(MachineJob(item=sample, img=load_img(sample.caminho_imagem, (64, 64)), stage=0, t=0.0, dur=0.55))
 
-            if lane.item is None:
-                continue
+            for job in list(lane.jobs):
+                job.t += dt
+                if job.t < job.dur:
+                    continue
+                if job.stage == 0:
+                    # Chegou à balança: pausa real de pesagem.
+                    job.stage = 1
+                    job.t = 0.0
+                    job.dur = 0.50
+                elif job.stage == 1:
+                    # Pesagem livre: acelera para câmera, mas com velocidade fixa de esteira.
+                    job.stage = 2
+                    job.t = 0.0
+                    job.dur = 0.45
+                elif job.stage == 2:
+                    # Chegou à câmera/foto. Nesta fase a balança já pode receber outra peça.
+                    job.stage = 3
+                    job.t = 0.0
+                    job.dur = 0.30
+                elif job.stage == 3:
+                    # OpenCV real roda somente aqui.
+                    job.res = self.engine.celula.processar(job.item)
+                    job.stage = 4
+                    job.t = 0.0
+                    job.dur = 0.55
+                else:
+                    self.score_m.add(job.item.classe_esperada, job.res.decisao, job.res.tempo_total_s)
+                    lane.jobs.remove(job)
 
-            lane.t += dt
-            if lane.t < lane.dur:
-                continue
-            if lane.stage == 0:
-                # Viagem rápida da origem até a estação de pesagem.
-                lane.stage = 1
-                lane.t = 0.0
-                lane.dur = 0.50  # pausa de pesagem
-            elif lane.stage == 1:
-                # Pesou: acelera até a câmera/foto.
-                lane.stage = 2
-                lane.t = 0.0
-                lane.dur = 0.55
-            elif lane.stage == 2:
-                # Chegou à câmera: pausa curta para captura.
-                lane.stage = 3
-                lane.t = 0.0
-                lane.dur = 0.30
-            elif lane.stage == 3:
-                # OpenCV real roda somente aqui. Após decidir, acelera para a saída.
-                lane.res = self.engine.celula.processar(lane.item)
-                lane.stage = 4
-                lane.t = 0.0
-                lane.dur = max(0.55, 0.42 + min(0.28, lane.res.resultado_visao.tempo_processamento_s * 2.0))
-            else:
-                self.score_m.add(lane.item.classe_esperada, lane.res.decisao, lane.res.tempo_total_s)
-                lane.item = None
-                lane.img = None
-                lane.res = None
-                lane.stage = 0
-                lane.t = 0.0
+    def _machine_lane_accepts_new_piece(self, lane: MachineLane) -> bool:
+        # Uma mesma esteira pode receber peça na pesagem quando a anterior já
+        # avançou para foto/decisão. Isso cria fluxo contínuo sem simular
+        # velocidade variável absurda.
+        return all(job.stage >= 2 for job in lane.jobs) and len(lane.jobs) < 3
 
     def update_humans(self, dt: float) -> None:
-        free = sum(1 for h in self.humans if h.livre)
-        free_ratio = free / max(1, len(self.humans))
+        # Cadência fixa e justa: humanos recebem a mesma esteira contínua. A fila
+        # aumenta quando todos estão ocupados, em vez de acelerar ou pausar a chegada.
         human_interval = self.opc.intervalo
-        if free_ratio > 0.70 and len(self.human_waiting) < max(2, len(self.humans) // 2):
-            human_interval = max(0.65, self.opc.intervalo - 0.22)
-        elif self.human_waiting or free_ratio < 0.34:
-            human_interval = min(1.85, self.opc.intervalo + 0.32)
 
-        # Peças continuam chegando mesmo com todos os humanos ocupados. Elas
-        # aguardam no alimentador até uma baia ficar livre.
         self._human_feed += dt
-        if self.idx_h < len(self.samples) and self._human_feed >= human_interval and len(self.human_waiting) < 18:
+        if self.idx_h < len(self.samples) and self._human_feed >= human_interval and len(self.human_waiting) < 60:
             sample = self.samples[self.idx_h]
             self.idx_h += 1
             self._human_feed = 0.0
@@ -427,8 +463,8 @@ class PixelSim:
             self.draw_sim()
 
     def draw_menu(self) -> None:
-        draw_panel(self.screen, 205, 52, 870, 680, BLUE, title="A3 ARCADE // CÉLULA VIRTUAL")
-        center_text(self.screen, self.font_small, "SETAS/WASD AJUSTAM  •  ENTER AVANÇA  •  MOUSE CLICA", 640, 95, MUTED)
+        draw_panel(self.screen, 205, 40, 870, 640, BLUE, title="A3 ARCADE // CÉLULA VIRTUAL")
+        center_text(self.screen, self.font_small, "SETAS/WASD AJUSTAM  •  ENTER AVANÇA  •  MOUSE CLICA  •  F11 FULLSCREEN", 640, 95, MUTED)
         center_text(self.screen, self.font_h1, "OPEN CV  vs  BANCADA HUMANA", 640, 130, CYAN)
         items = [
             ("PEÇAS", self.opc.pecas),
@@ -451,10 +487,10 @@ class PixelSim:
             self.button(940, y - 9, 28, 30, "+", lambda i=i: (setattr(self, "menu_i", i), self.adjust(1)), DARK_GREY)
         self.button(360, 610, 250, 52, "CONTINUAR", lambda: setattr(self, "state", "briefing"), GREEN)
         self.button(670, 610, 250, 52, "SAIR", lambda: setattr(self, "running", False), RED)
-        center_text(self.screen, self.font_tiny, "DICA: use preparar-catalogo para uma fila com manifest.csv e imagens já rotuladas.", 640, 700, MUTED)
+        center_text(self.screen, self.font_tiny, "DICA: use preparar-catalogo para uma fila com manifest.csv e imagens já rotuladas.", 640, 690, MUTED)
 
     def draw_briefing(self) -> None:
-        draw_panel(self.screen, 105, 50, 1070, 685, PURPLE, title="BRIEFING VISUAL // COMO LER A SIMULAÇÃO")
+        draw_panel(self.screen, 105, 42, 1070, 635, PURPLE, title="BRIEFING VISUAL // COMO LER A SIMULAÇÃO")
         center_text(self.screen, self.font_h1, "A MESMA FILA DE PEÇAS VAI PARA OS DOIS LADOS", 640, 102, CYAN)
         txt(self.screen, self.font_h2, "MÁQUINA", 170, 155, BLUE)
         draw_ladder(self.screen, 170, 192)
@@ -473,8 +509,8 @@ class PixelSim:
         txt(self.screen, self.font_small, "postos livres puxam novas peças; se >70% livres, acelera", 700, 365, MUTED)
         draw_human_network(self.screen, 700, 430, 360, 120, 6, self.elapsed)
         center_text(self.screen, self.font_small, "A apresentação prioriza fluxo visual, placares e animação. Logs ficam fora da tela.", 640, 620, MUTED)
-        self.button(365, 660, 250, 52, "VOLTAR", lambda: setattr(self, "state", "menu"), DARK_GREY)
-        self.button(665, 660, 250, 52, "INICIAR", self.start, GREEN)
+        self.button(365, 635, 250, 52, "VOLTAR", lambda: setattr(self, "state", "menu"), DARK_GREY)
+        self.button(665, 635, 250, 52, "INICIAR", self.start, GREEN)
 
     def draw_sim(self) -> None:
         """Tela de processamento: layout simétrico com fluxo visual contínuo.
@@ -490,21 +526,17 @@ class PixelSim:
         center_text(
             self.screen,
             self.font_tiny,
-            f"SPACE pausa  |  R menu  |  ESC sai  |  t={self.elapsed:05.1f}s  FPS={self.clock.get_fps():04.1f}",
+            f"SPACE pausa  |  R menu  |  ESC sai  |  F11 tela cheia  |  t={self.elapsed:05.1f}s  FPS={self.clock.get_fps():04.1f}",
             640,
             30,
             MUTED,
         )
 
-        # Origem das peças nos cantos superiores.
+        # Origem das peças nos cantos superiores. As esteiras de conexão são
+        # desenhadas antes dos quadros para manter a hierarquia visual correta:
+        # esteira no fundo, imagem/placar na frente.
         machine_origin = pygame.Rect(36, 76, 166, 166)
         human_origin = pygame.Rect(1078, 76, 166, 166)
-        self.preview(machine_origin.x, machine_origin.y, "ORIGEM MÁQUINA")
-        self.preview(human_origin.x, human_origin.y, "ORIGEM HUMANOS")
-
-        # Placar: topo central-esquerdo e topo central-direito.
-        self.score_card(246, 86, 280, self.score_m, "SCORE MÁQUINA", BLUE)
-        self.score_card(754, 86, 280, self.score_h, "SCORE HUMANOS", PURPLE)
 
         # Quadros iguais, para máquina e humanos, independentemente da quantidade.
         machine_rect = pygame.Rect(34, 316, 560, 336)
@@ -513,6 +545,13 @@ class PixelSim:
         # Conexões vindas do quadro superior. Elas entram no coletor vertical de cada painel.
         self.origin_feed(machine_origin, machine_rect, BLUE)
         self.origin_feed(human_origin, human_rect, PURPLE)
+
+        self.preview(machine_origin.x, machine_origin.y, "ORIGEM MÁQUINA")
+        self.preview(human_origin.x, human_origin.y, "ORIGEM HUMANOS")
+
+        # Placar: topo central-esquerdo e topo central-direito.
+        self.score_card(246, 86, 280, self.score_m, "SCORE MÁQUINA", BLUE)
+        self.score_card(754, 86, 280, self.score_h, "SCORE HUMANOS", PURPLE)
 
         self.machine_panel(machine_rect.x, machine_rect.y, machine_rect.w, machine_rect.h)
         self.human_panel(human_rect.x, human_rect.y, human_rect.w, human_rect.h)
@@ -574,11 +613,9 @@ class PixelSim:
         trunk_x = x + 85
         top_y = y + 42
         bottom_y = y + h - 48
+        lane_cache: list[tuple[MachineLane, int, list[tuple[int, str]], tuple[int, int]]] = []
 
-        # Coletor vertical alinhado à saída do quadro de imagem.
-        draw_conveyor_path(self.screen, [(trunk_x, top_y), (trunk_x, bottom_y)], self.elapsed, BLUE)
-        self.draw_queue_on_path(self.machine_waiting[:5], [(trunk_x, top_y + 8), (trunk_x, bottom_y - 8)], BLUE, vertical=True)
-
+        # 1) Fundo: baias horizontais e marcadores de estação.
         for lane_idx, lane in enumerate(self.machine_lanes):
             lane_y = y + 82 + lane_idx * ((h - 132) // max(1, lanes - 1)) if lanes > 1 else y + h // 2
             lane_start = (trunk_x, lane_y)
@@ -588,27 +625,34 @@ class PixelSim:
             for sx, label in stations:
                 pygame.draw.line(self.screen, BLUE, (sx, lane_y - 42), (sx, lane_y + 46), 2)
                 center_text(self.screen, self.font_tiny, label, sx, lane_y - 60, WHITE)
+            lane_cache.append((lane, lane_y, stations, lane_end))
 
-            if lane.item:
-                progress = clamp(lane.t / max(lane.dur, 0.01), 0, 1)
+        # 2) Meio: coletor vertical por cima das junções horizontais.
+        draw_conveyor_path(self.screen, [(trunk_x, top_y), (trunk_x, bottom_y)], self.elapsed, BLUE)
+        self.draw_queue_on_path(self.machine_waiting[:5], [(trunk_x, top_y + 8), (trunk_x, bottom_y - 8)], BLUE, vertical=True)
+
+        # 3) Frente: peças e rótulos, sempre por cima das esteiras.
+        for lane, lane_y, stations, lane_end in lane_cache:
+            for job in lane.jobs:
+                progress = clamp(job.t / max(job.dur, 0.01), 0, 1)
                 origin = pygame.Rect(36, 76, 166, 166)
                 source = (origin.centerx, origin.bottom - 6)
                 entry = (trunk_x, y + 42)
                 lane_entry = (trunk_x, lane_y)
-                if lane.stage == 0:
+                if job.stage == 0:
                     pts = [source, (source[0], entry[1]), entry, lane_entry, (stations[0][0] - 12, lane_y)]
                     px, py = path_point(pts, progress)
-                elif lane.stage == 1:
+                elif job.stage == 1:
                     px, py = stations[0][0] - 12, lane_y
-                elif lane.stage == 2:
+                elif job.stage == 2:
                     px, py = path_point([(stations[0][0] - 10, lane_y), (stations[1][0] - 12, lane_y)], progress)
-                elif lane.stage == 3:
+                elif job.stage == 3:
                     px, py = stations[1][0] - 12, lane_y
                 else:
                     px, py = path_point([(stations[1][0] - 10, lane_y), (stations[2][0] - 12, lane_y), (lane_end[0] - 24, lane_y)], progress)
-                ok = True if lane.res is None else lane.res.decisao == DecisaoInspecao.APROVADA
+                ok = True if job.res is None else job.res.decisao == DecisaoInspecao.APROVADA
                 piece(self.screen, int(px), int(py) - 12, ok, 24)
-                center_text(self.screen, self.font_tiny, lane.item.id_peca[-6:], int(px) + 12, int(py) + 22, WHITE)
+                center_text(self.screen, self.font_tiny, job.item.id_peca[-6:], int(px) + 12, int(py) + 22, WHITE)
 
     def human_panel(self, x: int, y: int, w: int, h: int) -> None:
         draw_panel(self.screen, x, y, w, h, PURPLE, title=f"BANCADA HUMANA // {len(self.humans)} POSTOS")
@@ -669,9 +713,9 @@ class PixelSim:
         grid_top = y + 80
         row_gap = (h - 132) // max(1, lanes - 1) if lanes > 1 else 0
 
-        # Coletor vertical à direita do quadro humano. A origem fica no topo
-        # direito; a peça desce pelo coletor e entra na baia da direita para a esquerda.
-        draw_conveyor_path(self.screen, [(trunk_x, top_y), (trunk_x, bottom_y)], self.elapsed, PURPLE)
+        # Primeiro as baias horizontais; depois o coletor vertical à direita.
+        # Assim, na junção, a coluna principal fica na frente e a leitura de
+        # conexão com a origem superior fica mais limpa.
         for row in range(lanes):
             yy = grid_top + row * row_gap
             draw_conveyor_path(self.screen, [(trunk_x, yy), (grid_left - 18, yy)], self.elapsed + row * 0.65, PURPLE)
@@ -680,6 +724,7 @@ class PixelSim:
             for col in range(cols_in_row):
                 sx = grid_left + col * col_gap if cols_in_row > 1 else grid_left + (grid_right - grid_left) // 2
                 pygame.draw.line(self.screen, PURPLE, (sx, yy - 22), (sx, yy + 16), 2)
+        draw_conveyor_path(self.screen, [(trunk_x, top_y), (trunk_x, bottom_y)], self.elapsed, PURPLE)
         return {"trunk_x": trunk_x, "top_y": top_y, "bottom_y": bottom_y, "grid_left": grid_left, "grid_right": grid_right, "grid_top": grid_top, "row_gap": row_gap}
 
     def draw_queue_on_path(self, queue: list[AmostraPeca], pts: list[tuple[int, int]], color: tuple[int, int, int], vertical: bool = False) -> None:
@@ -708,7 +753,7 @@ class PixelSim:
         self.button(675, 570, 210, 50, "SAIR", lambda: setattr(self, "running", False), RED)
 
     def button(self, x: int, y: int, w: int, h: int, label: str, action: Callable[[], None], color: tuple[int, int, int]) -> None:
-        mouse = pygame.mouse.get_pos()
+        mouse = self._mouse_canvas()
         rect = pygame.Rect(x, y, w, h)
         fill = brighten(color, 28) if rect.collidepoint(mouse) else color
         pygame.draw.rect(self.screen, fill, rect)
@@ -723,7 +768,7 @@ def iniciar_interface_game(caminho_dataset: Path, config: ConfiguracaoSimulacao)
 
 def load_img(path: Path, size: tuple[int, int]) -> pygame.Surface:
     try:
-        return pygame.transform.scale(pygame.image.load(str(path)).convert(), size)
+        return pygame.transform.smoothscale(pygame.image.load(str(path)).convert(), size)
     except Exception:
         surf = pygame.Surface(size)
         surf.fill(DARK_GREY)
@@ -731,11 +776,11 @@ def load_img(path: Path, size: tuple[int, int]) -> pygame.Surface:
 
 
 def txt(surf: pygame.Surface, font: pygame.font.Font, text: str, x: int, y: int, color=WHITE) -> None:
-    surf.blit(font.render(str(text), False, color), (x, y))
+    surf.blit(font.render(str(text), True, color), (x, y))
 
 
 def center_text(surf: pygame.Surface, font: pygame.font.Font, text: str, x: int, y: int, color=WHITE) -> None:
-    img = font.render(str(text), False, color)
+    img = font.render(str(text), True, color)
     surf.blit(img, (x - img.get_width() // 2, y))
 
 
@@ -777,8 +822,10 @@ def draw_ticks(surf: pygame.Surface, a: tuple[int, int], b: tuple[int, int], t: 
         return
     ux, uy = dx / length, dy / length
     nx, ny = -uy, ux
+    # O tick deve avançar no mesmo sentido da polilinha (a -> b).
+    # Usar offset positivo evita o efeito visual de esteira andando ao contrário.
     offset = int((t * 55) % 32)
-    for d in range(-offset, length, 32):
+    for d in range(offset, length, 32):
         cx = ax + ux * d
         cy = ay + uy * d
         pygame.draw.line(surf, DARK_GREY, (cx - nx * 5, cy - ny * 5), (cx + nx * 5, cy + ny * 5), 2)
@@ -826,9 +873,9 @@ def humano(surf: pygame.Surface, x: int, y: int, color, scale: float = 1.0) -> N
 def humano_reto(surf: pygame.Surface, x: int, y: int, color, scale: float = 1.0) -> None:
     """Operador compacto: cabeça retangular e corpo estreito, sem braços."""
     s = max(1, int(18 * scale))
-    head = pygame.Rect(x + int(s * 0.30), y, int(s * 1.35), int(s * 0.58))
-    body = pygame.Rect(x + int(s * 0.45), y + int(s * 0.72), int(s * 1.02), int(s * 1.58))
-    base = pygame.Rect(x + int(s * 0.36), y + int(s * 2.38), int(s * 1.20), max(3, int(s * 0.16)))
+    head = pygame.Rect(x + int(s * 0.58), y, int(s * 0.78), int(s * 1.06))
+    body = pygame.Rect(x + int(s * 0.46), y + int(s * 1.18), int(s * 1.02), int(s * 1.62))
+    base = pygame.Rect(x + int(s * 0.36), y + int(s * 2.88), int(s * 1.22), max(3, int(s * 0.16)))
     pygame.draw.rect(surf, color, head)
     pygame.draw.rect(surf, color, body)
     pygame.draw.rect(surf, color, base)

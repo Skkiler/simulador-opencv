@@ -187,3 +187,13 @@ A interface Pygame foi reorganizada para apresentação em seminário. O fluxo a
 A tela de simulação mantém o OpenCV real no estágio de câmera da esteira automatizada. A chamada ao pipeline ocorre durante o ciclo da peça, e não como valor previamente inventado. A revisão visual removeu o painel de log da apresentação; logs continuam podendo ser acompanhados pelo console/arquivos quando a execução por CLI for usada.
 
 A paleta foi reduzida para cores sólidas de alto contraste: azul para automação, roxo para bancada humana, verde para sucesso/baixa fadiga, amarelo para atenção/fadiga intermediária e vermelho para erro ou fadiga alta. Essa decisão busca leitura rápida em projeção e evita sobreposição de informações.
+
+## Atualização: fullscreen, repertório visual e realismo operacional
+
+A interface agora desenha em uma superfície lógica fixa e escala manualmente para o tamanho real da janela ou do modo fullscreen. Isso corrige o problema de tela cheia que mantinha a composição com proporção aparente incorreta em monitores 16:9. O atalho `F11` alterna tela cheia e a renderização usa `smoothscale` para reduzir serrilhados visuais sem alterar a composição arcade.
+
+O gerador de imagens sintéticas foi ajustado para aplicar defeitos apenas sobre a região material da peça. A máscara de material remove o fundo e também o furo central da porca, evitando riscos e manchas em áreas onde não há peça. Os riscos agora são gerados como sulcos escuros com borda clara discreta, as manchas usam alteração local de intensidade/ruído e as deformações usam sombras suaves e bordas leves. A proposta é aproximar o grayscale de um cenário industrial, em vez de desenhar linhas brancas artificiais.
+
+O pipeline OpenCV passou a retirar o furo central da análise superficial, mede textura residual local, bordas dentro da peça, linearidade de riscos por linhas prováveis e razão entre contorno e casco convexo. Isso reforça a leitura de tamanho, forma, deformação e defeitos superficiais sem usar o gabarito da peça como resposta.
+
+O modelo humano foi suavizado para evitar comportamento exagerado. A fadiga cresce de forma discreta conforme dificuldade e experiência, a recuperação ocorre em eventos a cada 0,5 s quando o operador fica ocioso, e dúvida/distração influenciam tempo e confiança sem tornar o operador artificialmente incapaz.
