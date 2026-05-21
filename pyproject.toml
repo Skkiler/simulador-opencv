@@ -1,0 +1,10 @@
+[project]
+name = "simulador-inspecao-a3"
+version = "0.1.0"
+description = "Simulador de célula automatizada de inspeção visual em esteira com OpenCV e modelo humano comparativo."
+requires-python = ">=3.10"
+authors = [{name = "Projeto A3 - Sistemas Automatizados"}]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
