@@ -235,3 +235,25 @@ python main.py game --dataset data/raw/mvtec/metal_nut --perfil data/results/tre
 O calibrador passou a separar os dados com embaralhamento por semente e divisão estratificada por tipo de defeito. A calibração usa apenas peças conformes; a validação escolhe o limiar por custo, dando peso maior à falsa aprovação; o teste final roda sem retreino. O relatório de treinamento também exporta distribuições de score por classe e por tipo de defeito para facilitar a análise dos erros.
 
 O cálculo de métricas por operador foi corrigido para comparar cada decisão humana com o gabarito da peça, e não com a decisão humana agregada. Isso impede acurácia inflada quando múltiplos operadores erram da mesma forma.
+
+## Atualização: modo apresentação guiado
+
+A interface Qt agora inicia como uma sequência curta de apresentação, antes da tela de configuração da simulação. Essa sequência foi alinhada ao relatório A3: primeiro apresenta a base conceitual da inspeção multicritério, depois a célula/esteira proposta, o mapa de variáveis de CLP, o pipeline OpenCV e o modelo humano. Só depois disso o usuário chega à tela de seleção de quantidade de peças, humanos, esteiras, dificuldade e velocidade. O objetivo é permitir que o mesmo executável funcione como apresentação de slides e como simulador.
+
+Ordem da apresentação:
+
+1. Fundamento do projeto: inspeção industrial, visão computacional e comparação metodológica.
+2. Esteira proposta: entrada, pesagem, câmera, OpenCV, decisão e saída.
+3. CLP/Ladder e variáveis: sinais da automação e sinais da bancada humana.
+4. Pipeline OpenCV: imagem, grayscale, máscara, contorno, textura e decisão.
+5. Modelo humano: processo sequencial, fadiga, dúvida, recuperação e motivos de erro.
+6. Menu de configuração.
+7. Simulação comparativa.
+
+Durante a apresentação: `ENTER` ou `ESPAÇO` avança, `BACKSPACE` volta, `MENU` pula para configuração e `F11` alterna tela cheia.
+
+## Atualização: diagnóstico OpenCV por peça
+
+O treinamento agora exporta também `scores_validacao.csv` e `scores_teste.csv`. Esses arquivos registram score, decisão visual, método de segmentação, motivos de reprovação e atributos superficiais locais por peça. Eles devem ser usados para preencher a discussão técnica do relatório, especialmente quando houver falsa aprovação ou falsa rejeição. A intenção é evitar que o resultado do OpenCV seja tratado como caixa-preta.
+
+A inspeção superficial ganhou atributos locais por setores da peça: `anomalia_setorial`, `mancha_local` e `risco_local`. Eles complementam os atributos globais e reduzem a chance de um risco/mancha pequeno desaparecer na média geral da peça.

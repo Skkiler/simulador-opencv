@@ -32,6 +32,11 @@ class AtributosGeometricos:
     razao_contorno_hull: float = 0.0
     escurecimento_local: float = 0.0
     cauda_escura: float = 0.0
+    anomalia_setorial: float = 0.0
+    mancha_local: float = 0.0
+    risco_local: float = 0.0
+    anomalia_cor_local: float = 0.0
+    cauda_cor: float = 0.0
 
     def como_dict(self) -> Dict[str, float]:
         return {
@@ -61,6 +66,11 @@ class AtributosGeometricos:
             "razao_contorno_hull": self.razao_contorno_hull,
             "escurecimento_local": self.escurecimento_local,
             "cauda_escura": self.cauda_escura,
+            "anomalia_setorial": self.anomalia_setorial,
+            "mancha_local": self.mancha_local,
+            "risco_local": self.risco_local,
+            "anomalia_cor_local": self.anomalia_cor_local,
+            "cauda_cor": self.cauda_cor,
         }
 
 
@@ -72,6 +82,8 @@ class PerfilReferenciaVisual:
     pesos_atributos: Dict[str, float] = field(default_factory=dict)
     limiar_score_anomalia: float = 0.055
     total_amostras_calibracao: int = 0
+    modelo_multivariado: Dict[str, object] = field(default_factory=dict)
+    modelo_supervisionado: Dict[str, object] = field(default_factory=dict)
 
     def dentro_da_faixa(self, nome: str, valor: float) -> bool:
         if nome not in self.limites:

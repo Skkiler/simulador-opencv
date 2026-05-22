@@ -6,6 +6,7 @@ from statistics import mean
 from typing import Iterable
 
 from src.domain.entities import LinhaResultadoComparativo, ResultadoInspecaoAutomatizada, ResultadoInspecaoHumana
+from src.domain.enums import StatusHumano
 
 
 class ExtendedMetricsCalculator:
@@ -119,8 +120,11 @@ class ExtendedMetricsCalculator:
             op["total"] += 1
             op["tempo_s"].append(float(hr.tempo_total_s))
             op["fadiga"].append(float(hr.fadiga))
-            op["duvida"] += 1 if hr.duvida > 0.25 else 0
-            op["distracao"] += 1 if hr.distracao > 0.18 else 0
+            # Taxas comportamentais devem seguir o estado sorteado, não apenas
+            # thresholds numéricos; caso contrário, podem aparecer zeradas mesmo
+            # quando o modelo passou por dúvida/distração em nível discreto.
+            op["duvida"] += 1 if hr.status == StatusHumano.EM_DUVIDA else 0
+            op["distracao"] += 1 if hr.status == StatusHumano.DISTRAIDO else 0
 
         # Acerto por operador deve ser comparado ao gabarito da peça, não à decisão
         # humana agregada. Comparar com a decisão média infla artificialmente a

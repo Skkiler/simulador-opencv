@@ -185,7 +185,8 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
             maquinas=max(1, min(3, config.quantidade_esteiras_maquina)),
             fator_tempo=float(getattr(config, "fator_tempo", 1.0)),
         )
-        self.state = "menu"  # menu | briefing | processo | mapa | pipeline | ladder | final
+        self.presentation_order = ["literatura", "celula", "sinais", "opencv_slide", "humano_slide"]
+        self.state = "literatura"  # literatura/celula/sinais/opencv_slide/humano_slide | menu | briefing | processo | mapa | pipeline | ladder | final
         self.menu_idx = 0
         self.buttons: list[Button] = []
         self.engine = None
@@ -232,6 +233,10 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
                 self.state = "menu"
             else:
                 self.close()
+        elif self.state in self.presentation_order and key in (Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter):
+            self._advance_presentation()
+        elif self.state in self.presentation_order and key in (Qt.Key_Backspace, Qt.Key_Left, Qt.Key_A):
+            self._previous_presentation()
         elif key == Qt.Key_Space:
             if self.state in {"processo", "mapa", "pipeline", "ladder"}:
                 self.paused = not self.paused
@@ -439,7 +444,9 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         painter.fillRect(self.rect(), BLACK)
         self._draw_grid(painter)
         self.buttons = []
-        if self.state == "menu":
+        if self.state in self.presentation_order:
+            self._draw_presentation_slide(painter)
+        elif self.state == "menu":
             self._draw_menu(painter)
         elif self.state == "briefing":
             self._draw_briefing(painter)
@@ -471,6 +478,137 @@ class IndustrialQtSim(QWidget):  # type: ignore[misc]
         font.setBold(bold)
         font.setStyleHint(QFont.Monospace)
         return font
+
+    def _advance_presentation(self) -> None:
+        try:
+            idx = self.presentation_order.index(self.state)
+        except ValueError:
+            self.state = "menu"
+            return
+        if idx >= len(self.presentation_order) - 1:
+            self.state = "menu"
+        else:
+            self.state = self.presentation_order[idx + 1]
+
+    def _previous_presentation(self) -> None:
+        try:
+            idx = self.presentation_order.index(self.state)
+        except ValueError:
+            self.state = "literatura"
+            return
+        if idx <= 0:
+            self.state = "literatura"
+        else:
+            self.state = self.presentation_order[idx - 1]
+
+    def _draw_presentation_slide(self, p: QPainter) -> None:
+        if self.state == "literatura":
+            self._draw_literature_slide(p)
+        elif self.state == "celula":
+            self._draw_cell_slide(p)
+        elif self.state == "sinais":
+            self._draw_signal_slide(p)
+        elif self.state == "opencv_slide":
+            self._draw_opencv_slide(p)
+        elif self.state == "humano_slide":
+            self._draw_human_slide(p)
+
+    def _draw_slide_base(self, p: QPainter, title: str, subtitle: str, accent: QColor) -> QRect:
+        panel = _fit_rect(self, 0.08, 0.07, 0.84, 0.82)
+        self._panel(p, panel, accent, title)
+        self._text(p, QRect(panel.x() + 70, panel.y() + 56, panel.width() - 140, 34), subtitle, WHITE, 16, True, Qt.AlignHCenter)
+        self._button(p, QRect(panel.right() - 210, panel.bottom() - 68, 160, 40), "PRÓXIMO", self._advance_presentation, GREEN)
+        self._button(p, QRect(panel.x() + 50, panel.bottom() - 68, 160, 40), "VOLTAR", self._previous_presentation, GREY)
+        self._button(p, QRect(panel.center().x() - 80, panel.bottom() - 68, 160, 40), "MENU", lambda: setattr(self, "state", "menu"), BLUE)
+        self._text(p, QRect(panel.x(), panel.bottom() - 22, panel.width(), 18), "ENTER/ESPAÇO avança · BACKSPACE volta · F11 tela cheia", MUTED, 10, False, Qt.AlignHCenter)
+        return panel
+
+    def _draw_literature_slide(self, p: QPainter) -> None:
+        panel = self._draw_slide_base(p, "01 // FUNDAMENTO DO PROJETO", "por que automatizar uma inspeção visual multicritério", BLUE)
+        cards = [
+            ("INSPEÇÃO INDUSTRIAL", "A peça só deve seguir quando critérios visuais, geométricos e físicos são atendidos."),
+            ("VISÃO COMPUTACIONAL", "OpenCV transforma imagem em medidas: contorno, furo, forma, textura e anomalia."),
+            ("INSPEÇÃO HUMANA", "O humano é competente, mas avalia em sequência e sofre variação de tempo/carga."),
+            ("OBJETIVO", "Comparar fluxo integrado automatizado contra bancada humana modelada, usando a mesma fila."),
+        ]
+        x0 = panel.x() + 70
+        y0 = panel.y() + 130
+        w = (panel.width() - 170) // 2
+        h = 115
+        for i, (titulo, texto) in enumerate(cards):
+            x = x0 + (i % 2) * (w + 30)
+            y = y0 + (i // 2) * (h + 36)
+            r = QRect(x, y, w, h)
+            p.fillRect(r, PANEL_DARK)
+            p.setPen(QPen(CYAN if i % 2 == 0 else PURPLE, 2)); p.drawRect(r)
+            self._text(p, QRect(x + 18, y + 16, w - 36, 24), titulo, YELLOW, 12, True, Qt.AlignLeft)
+            self._text(p, QRect(x + 18, y + 48, w - 36, 48), texto, WHITE, 11, False, Qt.AlignLeft | Qt.TextWordWrap)
+        self._text(p, QRect(panel.x() + 90, panel.y() + 455, panel.width() - 180, 42), "Base metodológica: peça metálica perfurada, MVTec AD/metal_nut, massa simulada e decisão lógica rastreável.", CYAN, 13, True, Qt.AlignHCenter | Qt.TextWordWrap)
+
+    def _draw_cell_slide(self, p: QPainter) -> None:
+        panel = self._draw_slide_base(p, "02 // ESTEIRA PROPOSTA", "modelo físico lógico da célula automatizada", GREEN)
+        y = panel.y() + 245
+        xs = [panel.x() + 150, panel.x() + 365, panel.x() + 580, panel.x() + 795, panel.x() + 1010]
+        labels = [("ENTRADA", "sensor de presença"), ("PESAGEM", "massa_ok"), ("CÂMERA", "imagem"), ("OPENCV", "geometria + textura"), ("SAÍDA", "aprova/rejeita")]
+        for i in range(len(xs)-1):
+            self._draw_track_h(p, xs[i] + 70, y, xs[i+1] - 70, GREEN, direction=1)
+        for x, (a, b) in zip(xs, labels):
+            box = QRect(x - 68, y - 60, 136, 118)
+            p.fillRect(box, PANEL_DARK); p.setPen(QPen(GREEN, 2)); p.drawRect(box)
+            self._piece(p, x - 12, y - 12, True, 24)
+            self._text(p, QRect(x - 65, y + 28, 130, 22), a, WHITE, 11, True, Qt.AlignHCenter)
+            self._text(p, QRect(x - 65, y + 52, 130, 20), b, MUTED, 9, False, Qt.AlignHCenter)
+        self._text(p, QRect(panel.x() + 120, panel.y() + 430, panel.width() - 240, 56), "A simulação usa estados discretos e tags de CLP: a interface apenas desenha snapshots do motor industrial.", WHITE, 13, False, Qt.AlignHCenter | Qt.TextWordWrap)
+
+    def _draw_signal_slide(self, p: QPainter) -> None:
+        panel = self._draw_slide_base(p, "03 // CLP, LADDER E VARIÁVEIS", "a decisão final nasce de sinais, temporizadores e intertravamentos", PURPLE)
+        left = QRect(panel.x() + 85, panel.y() + 130, panel.width()//2 - 120, 420)
+        right = QRect(panel.center().x() + 35, panel.y() + 130, panel.width()//2 - 120, 420)
+        self._panel(p, left, BLUE, "CLP AUTOMAÇÃO")
+        self._panel(p, right, PURPLE, "CLP HUMANO")
+        auto = ["S_ENTRADA", "S_PESO_POS", "T_PESAGEM_DN", "MASSA_OK/NG", "Q_CAMERA_TRIGGER", "VISION_BUSY/DONE", "Q_APROVA / Q_REJEITA"]
+        human = ["H_FILA_HUMANA", "H_POSTO_LIVRE", "H_PECA_CHEGANDO", "H_ANALISANDO", "H_DECISAO", "H_DECISAO_OK/NG", "H_FADIGA_ALTA"]
+        for i, name in enumerate(auto):
+            self._text(p, QRect(left.x()+40, left.y()+62+i*44, left.width()-80, 24), f"[ ] {name}", WHITE, 12, True, Qt.AlignLeft)
+        for i, name in enumerate(human):
+            self._text(p, QRect(right.x()+40, right.y()+62+i*44, right.width()-80, 24), f"[ ] {name}", WHITE, 12, True, Qt.AlignLeft)
+        self._text(p, QRect(panel.x()+90, panel.bottom()-120, panel.width()-180, 42), "No modo Ladder, esses contatos ficam verdes quando as tags reais do motor estão verdadeiras.", CYAN, 12, True, Qt.AlignHCenter | Qt.TextWordWrap)
+
+    def _draw_opencv_slide(self, p: QPainter) -> None:
+        panel = self._draw_slide_base(p, "04 // PIPELINE OPENCV", "o algoritmo mede a peça antes de decidir", ORANGE)
+        steps = [("IMAGEM", "entrada"), ("GRAYSCALE", "tons de cinza"), ("MÁSCARA", "segmentação"), ("CONTORNO", "furo + forma"), ("TEXTURA", "risco/mancha"), ("DECISÃO", "OK/NG")]
+        y = panel.y()+235
+        start = panel.x()+115
+        gap = (panel.width()-230)//(len(steps)-1)
+        for i, (a,b) in enumerate(steps):
+            x = start + i*gap
+            if i < len(steps)-1:
+                self._draw_track_h(p, x+50, y, start+(i+1)*gap-50, ORANGE, direction=1)
+            r = QRect(x-58, y-58, 116, 116)
+            p.fillRect(r, PANEL_DARK); p.setPen(QPen(ORANGE,2)); p.drawRect(r)
+            if a == "IMAGEM": self._piece(p, x-15, y-15, True, 30)
+            elif a == "MÁSCARA": p.fillRect(QRect(x-25,y-25,50,50), GREY)
+            elif a == "CONTORNO": p.drawEllipse(QRect(x-28,y-28,56,56)); p.drawEllipse(QRect(x-10,y-10,20,20))
+            elif a == "TEXTURA":
+                p.setPen(QPen(RED,3)); p.drawLine(x-25,y+18,x+25,y-10); p.setPen(QPen(YELLOW,2)); p.drawPoint(x+18,y+18)
+            elif a == "DECISÃO": self._text(p,QRect(x-30,y-12,60,24),"OK/NG",GREEN,12,True,Qt.AlignHCenter)
+            else: p.fillRect(QRect(x-28,y-28,56,56), QColor(80,80,80))
+            self._text(p, QRect(x-55, y+42, 110, 18), a, WHITE, 9, True, Qt.AlignHCenter)
+            self._text(p, QRect(x-55, y+60, 110, 18), b, MUTED, 8, False, Qt.AlignHCenter)
+        self._text(p, QRect(panel.x()+105, panel.y()+420, panel.width()-210, 70), "A decisão visual separa furo, geometria, contorno e superfície. Defeitos locais não devem desaparecer em uma média global.", WHITE, 13, False, Qt.AlignHCenter | Qt.TextWordWrap)
+
+    def _draw_human_slide(self, p: QPainter) -> None:
+        panel = self._draw_slide_base(p, "05 // MODELO HUMANO", "comparação metodológica, não medição ergonômica real", YELLOW)
+        x0 = panel.x()+145
+        y = panel.y()+220
+        for i, (label, color) in enumerate([("MASSA", GREEN), ("GEOMETRIA", CYAN), ("VISUAL", ORANGE), ("DECISÃO", PURPLE)]):
+            x = x0 + i*245
+            self._human_sprite(p, x, y-85, color)
+            self._text(p, QRect(x-70, y-10, 140, 26), label, WHITE, 12, True, Qt.AlignHCenter)
+            if i < 3: self._draw_track_h(p, x+55, y, x0+(i+1)*245-55, YELLOW, direction=1)
+        notes = ["mesma fila de peças", "avaliação sequencial", "fadiga e recuperação", "dúvida em defeitos sutis", "erro classificado por causa"]
+        for i, n in enumerate(notes):
+            self._text(p, QRect(panel.x()+190, panel.y()+410+i*30, panel.width()-380, 24), f"• {n}", WHITE, 12, False, Qt.AlignLeft)
 
     def _draw_menu(self, p: QPainter) -> None:
         panel = _fit_rect(self, 0.20, 0.07, 0.60, 0.82)

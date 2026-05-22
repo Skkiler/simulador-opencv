@@ -48,6 +48,8 @@ class MVTecRepository(RepositorioAmostras):
             for row in csv.DictReader(f):
                 img = Path(row.get('caminho_imagem',''))
                 if not img.is_absolute(): img = manifest.parent / img
+                if not img.exists():
+                    continue
                 classe = ClasseReal.CONFORME if row.get('classe_esperada') == 'conforme' else ClasseReal.NAO_CONFORME
                 massa = row.get('massa_simulada_g')
                 metadata = {
@@ -86,9 +88,9 @@ class MVTecRepository(RepositorioAmostras):
     def _mapear_tipo_defeito(nome: str) -> TipoDefeito:
         nome = (nome or '').lower()
         if nome in {'good','bom','conforme','nenhum'}: return TipoDefeito.NENHUM
-        if 'scratch' in nome or 'risco' in nome: return TipoDefeito.RISCO
-        if 'bent' in nome or 'dent' in nome or 'amass' in nome: return TipoDefeito.AMASSADO
-        if 'color' in nome or 'mancha' in nome: return TipoDefeito.MANCHA
+        if any(t in nome for t in ['scratch', 'risco', 'arranho', 'sulco', 'pitting', 'micro_entalhe']): return TipoDefeito.RISCO
+        if any(t in nome for t in ['bent', 'dent', 'amass', 'desgaste_borda']): return TipoDefeito.AMASSADO
+        if any(t in nome for t in ['color', 'mancha', 'opacidade']): return TipoDefeito.MANCHA
         if 'contamin' in nome: return TipoDefeito.CONTAMINACAO
         if 'deform' in nome: return TipoDefeito.DEFORMACAO
         return TipoDefeito.DESCONHECIDO

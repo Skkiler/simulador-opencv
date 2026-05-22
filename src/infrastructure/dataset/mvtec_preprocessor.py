@@ -20,6 +20,11 @@ import numpy as np
 
 try:
     import cv2
+    try:
+        cv2.setNumThreads(1)
+        cv2.ocl.setUseOpenCL(False)
+    except Exception:
+        pass
 except Exception:  # pragma: no cover
     cv2 = None
 
@@ -116,23 +121,38 @@ class MVTecDatasetPreprocessor:
             afeta_iluminacao = "nao"
             uso = "teste" if classe == "nao_conforme" else "calibracao"
             dif = 0.16 if classe == "conforme" else 0.58
-            if variantes_por_real > 0 or self.rng.random() < 0.55:
+            aplicar_variacao_camera = variantes_por_real > 0 and self.rng.random() < min(0.85, 0.45 + 0.18 * variantes_por_real)
+            if aplicar_variacao_camera:
                 out = self._variar_imagem_realista(out, tipo, "medio")
                 status = "real_variada"
                 transformacao = "perspectiva+iluminacao+foco"
-                severidade = float(self.rng.uniform(0.10, 0.38))
+                severidade = float(self.rng.uniform(0.10, 0.32))
                 afeta_iluminacao = "sim"
+            visibilidade_sintetica = 0.0
             if classe == "conforme" and self.rng.random() < taxa_defeito_sintetico:
                 tipo_final = str(self.rng.choice([
                     "risco", "risco_curvo", "arranho_fino", "deformacao",
                     "mancha", "contaminacao", "micro_entalhe", "desgaste_borda",
                     "sulco_borda", "pitting", "opacidade_local"
                 ]))
-                out = self._aplicar_defeito_sintetico(out, tipo_final, "medio")
+                base_sem_defeito = out.copy()
+                melhor = None
+                melhor_score = -1.0
+                for tentativa in range(5):
+                    intensidade = "forte" if tentativa >= 2 else "medio"
+                    candidato = self._aplicar_defeito_sintetico(base_sem_defeito.copy(), tipo_final, intensidade)
+                    score_vis = self._score_visibilidade_defeito(base_sem_defeito, candidato)
+                    if score_vis > melhor_score:
+                        melhor = candidato
+                        melhor_score = score_vis
+                    if score_vis >= 0.055:
+                        break
+                out = melhor if melhor is not None else out
+                visibilidade_sintetica = max(0.0, float(melhor_score))
                 classe_final = "nao_conforme"
                 status = "sintetica_defeito_material"
                 transformacao = tipo_final
-                severidade = float(self.rng.uniform(0.48, 0.85))
+                severidade = float(max(self.rng.uniform(0.48, 0.85), min(1.0, visibilidade_sintetica * 5.0)))
                 afeta_textura = "sim"
                 afeta_geometria = "sim" if tipo_final in {"deformacao", "micro_entalhe", "desgaste_borda", "sulco_borda"} else "nao"
                 uso = "teste_estresse"
@@ -158,6 +178,7 @@ class MVTecDatasetPreprocessor:
                 "uso_metodologico": uso,
                 "seed": str(int(self.rng.integers(0, 2_000_000_000))),
                 "observacao_proveniencia": status,
+                "visibilidade_sintetica": f"{visibilidade_sintetica:.4f}",
                 "origem": str(origem).replace("\\", "/"),
             })
         with (destino / "manifest.csv").open("w", newline="", encoding="utf-8") as f:
@@ -368,6 +389,28 @@ class MVTecDatasetPreprocessor:
                     cv2.drawContours(material, contornos, i, 0, -1)
         material = cv2.morphologyEx(material, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8), iterations=1)
         return material
+
+    def _score_visibilidade_defeito(self, original, alterada) -> float:
+        """Estima se o defeito sintético ficou visível sobre o material.
+
+        O score não classifica a peça em produção. Ele só evita que o catálogo
+        sintético salve defeitos praticamente invisíveis, que tornam o gabarito
+        injusto para o treinamento e para o relatório.
+        """
+        try:
+            material = self._mascara_material(original) > 0
+            if np.count_nonzero(material) < 64:
+                return 0.0
+            g0 = cv2.cvtColor(original, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            g1 = cv2.cvtColor(alterada, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            diff = np.abs(g1 - g0)[material]
+            if diff.size == 0:
+                return 0.0
+            p95 = float(np.percentile(diff, 95)) / 255.0
+            area = float(np.mean(diff > 6.0))
+            return min(1.0, p95 * 0.75 + area * 2.20)
+        except Exception:
+            return 0.0
 
     def _massa(self, classe):
         if classe == "conforme" or self.rng.random() > 0.55:

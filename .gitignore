@@ -10,6 +10,7 @@ env/
 ENV/
 
 # Build artifacts
+data/*
 build/
 dist/
 *.egg-info/
