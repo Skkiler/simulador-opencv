@@ -257,3 +257,29 @@ Durante a apresentação: `ENTER` ou `ESPAÇO` avança, `BACKSPACE` volta, `MENU
 O treinamento agora exporta também `scores_validacao.csv` e `scores_teste.csv`. Esses arquivos registram score, decisão visual, método de segmentação, motivos de reprovação e atributos superficiais locais por peça. Eles devem ser usados para preencher a discussão técnica do relatório, especialmente quando houver falsa aprovação ou falsa rejeição. A intenção é evitar que o resultado do OpenCV seja tratado como caixa-preta.
 
 A inspeção superficial ganhou atributos locais por setores da peça: `anomalia_setorial`, `mancha_local` e `risco_local`. Eles complementam os atributos globais e reduzem a chance de um risco/mancha pequeno desaparecer na média geral da peça.
+
+## Apresentação guiada e primeira execução do executável
+
+A interface Qt foi organizada para funcionar como uma apresentação curta antes da simulação. Ao abrir `python main.py game`, a sequência começa pelo roteiro, passa pelos fundamentos do problema, célula proposta, CLP/Ladder, visão computacional e modelo humano, e só depois chega ao menu de configuração. O objetivo é que a demonstração caiba em aproximadamente 5 minutos, reservando os slides para explicar a lógica e a tela final para mostrar a simulação.
+
+Quando o programa é empacotado como executável onedir, ele pode ser aberto sem argumentos. Na primeira abertura, se o catálogo de simulação ou o perfil treinado não existirem, a própria aplicação prepara automaticamente um catálogo padrão com 500 peças e treina o perfil `perfil_visual_calibrado.json`. Esse processo é idempotente: depois de concluído, as próximas aberturas reutilizam os arquivos já gerados.
+
+Para preparar manualmente os artefatos que o executável usaria na primeira abertura:
+
+```bash
+python main.py preparar-execucao --total 500 --variantes 1 --taxa-defeito 0.28 --tempo 2.0 --humanos 9 --maquinas 3
+```
+
+Para gerar o executável em modo onedir, que é o formato recomendado para apresentação:
+
+```bash
+python main.py pacote --nome A3_Inspecao_OpenCV
+```
+
+O build também pode ser chamado diretamente:
+
+```bash
+python scripts/build_executavel.py --modo pyinstaller --nome A3_Inspecao_OpenCV --incluir-dados
+```
+
+Após o build, abra `dist/A3_Inspecao_OpenCV/ABRIR_APRESENTACAO_A3.bat` ou execute `A3_Inspecao_OpenCV.exe`. Se `data/raw/mvtec/metal_nut` estiver presente no pacote, ele será usado como base visual. Se não estiver, uma base demo será criada como fallback para evitar falha na apresentação.

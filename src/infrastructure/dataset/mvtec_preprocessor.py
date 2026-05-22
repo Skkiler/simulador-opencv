@@ -28,6 +28,8 @@ try:
 except Exception:  # pragma: no cover
     cv2 = None
 
+from src.infrastructure.io.opencv_io import imread_unicode, imwrite_unicode
+
 EXTENSOES_IMAGEM = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
 
 
@@ -107,9 +109,10 @@ class MVTecDatasetPreprocessor:
         while len(rows) < total:
             origem, classe, tipo = fontes[i % len(fontes)]
             i += 1
-            img = cv2.imread(str(origem))
+            img = imread_unicode(origem)
             if img is None:
                 continue
+            img = self._normalizar_resolucao_simulacao(img)
             out = img.copy()
             classe_final = classe
             tipo_final = tipo
@@ -138,7 +141,7 @@ class MVTecDatasetPreprocessor:
                 base_sem_defeito = out.copy()
                 melhor = None
                 melhor_score = -1.0
-                for tentativa in range(5):
+                for tentativa in range(3):
                     intensidade = "forte" if tentativa >= 2 else "medio"
                     candidato = self._aplicar_defeito_sintetico(base_sem_defeito.copy(), tipo_final, intensidade)
                     score_vis = self._score_visibilidade_defeito(base_sem_defeito, candidato)
@@ -159,7 +162,7 @@ class MVTecDatasetPreprocessor:
                 dif = severidade
             nome = f"peca_{len(rows)+1:04d}_{classe_final}_{tipo_final}.png"
             rel = Path("imagens") / nome
-            cv2.imwrite(str(destino / rel), out)
+            imwrite_unicode(destino / rel, out)
             massa = self._massa(classe_final)
             rows.append({
                 "id_peca": f"P{len(rows)+1:04d}",
@@ -197,7 +200,7 @@ class MVTecDatasetPreprocessor:
                     fontes.extend(self._iterar_imagens(pasta))
         ger = 0
         for imagem in fontes:
-            img = cv2.imread(str(imagem))
+            img = imread_unicode(imagem)
             if img is None:
                 continue
             dest = imagem.parent.parent / f"{imagem.parent.name}_aug"
@@ -207,7 +210,7 @@ class MVTecDatasetPreprocessor:
                 aug = self._variar_imagem_realista(img, tipo, intensidade)
                 if imagem.parent.name != "good" and self.rng.random() < 0.65:
                     aug = self._aplicar_defeito_sintetico(aug, tipo, intensidade)
-                cv2.imwrite(str(dest / f"{imagem.stem}_aug_{i:02d}{imagem.suffix}"), aug)
+                imwrite_unicode(dest / f"{imagem.stem}_aug_{i:02d}{imagem.suffix}", aug)
                 ger += 1
         return ResultadoPreparacaoDataset(raiz_categoria, len(fontes), ger, "aumento realista concluído")
 
@@ -223,6 +226,22 @@ class MVTecDatasetPreprocessor:
                 for img in self._iterar_imagens(pasta):
                     out.append((img, classe, tipo))
         return out
+
+    @staticmethod
+    def _normalizar_resolucao_simulacao(img, max_lado: int = 240):
+        """Reduz imagens grandes para simulação/EXE mantendo proporção.
+
+        O MVTec tem imagens de alta resolução; para a apresentação e para a
+        primeira execução do executável, 320-360 px por lado preserva a leitura
+        visual da peça e reduz muito o tempo de geração, treino e inspeção.
+        """
+        h, w = img.shape[:2]
+        maior = max(h, w)
+        if maior <= max_lado:
+            return img
+        escala = max_lado / float(maior)
+        novo = (max(16, int(w * escala)), max(16, int(h * escala)))
+        return cv2.resize(img, novo, interpolation=cv2.INTER_AREA)
 
     def _variar_imagem_realista(self, img, tipo="good", intensidade="medio"):
         h, w = img.shape[:2]

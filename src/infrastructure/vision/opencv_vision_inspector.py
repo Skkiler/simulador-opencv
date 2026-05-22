@@ -26,6 +26,8 @@ try:
 except Exception:  # pragma: no cover
     cv2 = None
 
+from src.infrastructure.io.opencv_io import imread_unicode
+
 from src.domain.entities import AmostraPeca, ResultadoVisao
 from src.domain.enums import ClasseReal
 from src.domain.value_objects import AtributosGeometricos, PerfilReferenciaVisual
@@ -283,7 +285,7 @@ class OpenCVVisionInspector(InspetorVisao):
         local. O descritor não usa o rótulo da peça; o rótulo entra apenas no
         classificador KNN treinado pelo calibrador.
         """
-        img = cv2.imread(str(caminho_imagem))
+        img = imread_unicode(caminho_imagem)
         if img is None:
             return None
         img = cv2.resize(img, (tamanho, tamanho), interpolation=cv2.INTER_AREA)
@@ -508,7 +510,7 @@ class OpenCVVisionInspector(InspetorVisao):
         return min(1.0, score), list(dict.fromkeys(motivos)), list(dict.fromkeys(atributos_fora))
 
     def _extrair_atributos(self, caminho_imagem: Path) -> tuple[AtributosGeometricos, np.ndarray | None, list[str], str]:
-        img = cv2.imread(str(caminho_imagem))
+        img = imread_unicode(caminho_imagem)
         if img is None:
             return AtributosGeometricos(), None, [f"Imagem não pôde ser lida: {caminho_imagem}"], "erro_leitura"
         maior_lado = max(img.shape[:2])

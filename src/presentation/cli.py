@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import sys
 from pathlib import Path
 
 from src.application.factory import montar_componentes
+from src.application.bootstrap import ensure_presentation_ready
 from src.domain.value_objects import ConfiguracaoSimulacao
 from src.infrastructure.dataset.demo_factory import gerar_base_demo
 from src.infrastructure.dataset.mvtec_preprocessor import MVTecDatasetPreprocessor
@@ -110,12 +112,34 @@ def cmd_ensaio(args: argparse.Namespace) -> None:
     print(f"Ensaio concluído com {resultado['total']} peças. Saída: {resultado['saida']}")
 
 
-def cmd_pacote(_args: argparse.Namespace) -> None:
-    print("Para gerar executável com Qt/PySide6:")
-    print("python scripts/build_executavel.py")
-    print("Ou manualmente:")
-    print("pip install -r requirements.txt pyinstaller")
-    print("pyinstaller --noconsole --name A3_Inspecao_OpenCV main.py")
+def cmd_preparar_execucao(args: argparse.Namespace) -> None:
+    config = _config_from_args(args)
+    resultado = ensure_presentation_ready(
+        config,
+        total_catalogo=args.total,
+        variantes=args.variantes,
+        taxa_defeito=args.taxa_defeito,
+        force=args.force,
+    )
+    print("Preparação concluída.")
+    print(f"Catálogo: {resultado.catalogo}")
+    print(f"Perfil: {resultado.perfil}")
+    print(f"Total catálogo: {resultado.total_catalogo}")
+
+
+def cmd_pacote(args: argparse.Namespace) -> None:
+    import subprocess
+    cmd = [sys.executable, "scripts/build_executavel.py", "--modo", "pyinstaller", "--nome", args.nome]
+    if args.console:
+        cmd.append("--console")
+    if args.onefile:
+        cmd.append("--onefile")
+    if args.incluir_dados:
+        cmd.append("--incluir-dados")
+    if args.icone:
+        cmd.extend(["--icone", args.icone])
+    print("Executando build:", " ".join(cmd))
+    subprocess.check_call(cmd)
 
 
 def cmd_game(args: argparse.Namespace) -> None:
@@ -225,8 +249,26 @@ def main() -> None:
     _args_cenario(p)
     p.set_defaults(func=cmd_ensaio)
 
+    p = sub.add_parser("preparar-execucao")
+    p.add_argument("--total", type=int, default=500)
+    p.add_argument("--variantes", type=int, default=1)
+    p.add_argument("--taxa-defeito", type=float, default=0.28)
+    p.add_argument("--force", action="store_true")
+    _args_cenario(p)
+    p.set_defaults(func=cmd_preparar_execucao)
+
     p = sub.add_parser("pacote")
+    p.add_argument("--nome", default="A3_Inspecao_OpenCV")
+    p.add_argument("--icone", default="")
+    p.add_argument("--onefile", action="store_true")
+    p.add_argument("--console", action="store_true", help="mantém console visível para logs de primeira execução")
+    p.add_argument("--incluir-dados", action="store_true", default=True, help="inclui data/raw no executável onedir")
     p.set_defaults(func=cmd_pacote)
+
+    if len(sys.argv) == 1:
+        # Executável sem argumentos abre diretamente a apresentação. A tela Qt
+        # executa a preparação inicial quando catálogo/perfil ainda não existem.
+        sys.argv.extend(["game", "--dataset", "data/processed/catalogo_simulacao", "--perfil", "data/results/treinamento_opencv/perfil_visual_calibrado.json", "--limite", "500", "--humanos", "9", "--maquinas", "3", "--tempo", "2.0"])
 
     args = parser.parse_args()
     args.func(args)

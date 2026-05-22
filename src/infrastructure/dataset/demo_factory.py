@@ -17,6 +17,8 @@ except Exception:  # pragma: no cover
     cv2 = None
 
 
+from src.infrastructure.io.opencv_io import imwrite_unicode
+
 def _desenhar_porca_base(tamanho: int = 256, angulo: float = 0.0) -> np.ndarray:
     """Cria uma porca/arruela sintética em escala de cinza."""
     img = np.zeros((tamanho, tamanho, 3), dtype=np.uint8)
@@ -101,13 +103,13 @@ def gerar_base_demo(destino: Path, total_boas: int = 20, total_defeitos: int = 1
         ruido = rng.normal(0, 3, img.shape).astype(np.int16)
         img = np.clip(img.astype(np.int16) + ruido, 0, 255).astype(np.uint8)
         pasta = base / ("train/good" if i < int(total_boas * 0.65) else "test/good")
-        cv2.imwrite(str(pasta / f"good_{i:03d}.png"), img)
+        imwrite_unicode(pasta / f"good_{i:03d}.png", img)
 
     tipos = ["risco", "mancha", "deformacao"]
     for i in range(total_defeitos):
         tipo = tipos[i % len(tipos)]
         img = _desenhar_porca_base(angulo=float(rng.uniform(-18, 18)))
         img = _aplicar_defeito(img, tipo, rng)
-        cv2.imwrite(str(base / "test" / tipo / f"{tipo}_{i:03d}.png"), img)
+        imwrite_unicode(base / "test" / tipo / f"{tipo}_{i:03d}.png", img)
 
     return base
